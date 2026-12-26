@@ -1,0 +1,18 @@
+{
+  "name": "AI DJ & Music Production Academy",
+  "short_name": "DJ Academy",
+  "description": "零基础 DJ 听觉、节奏与混音交互式实战工坊（本地优先，离线可用）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0E1114",
+  "theme_color": "#0E1114",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
