@@ -1,4 +1,12 @@
-import type { EarJudgeQuestion, StemMix, TrackId } from '../types';
+import type {
+  EarJudgeQuestion,
+  FreqClashQuestion,
+  SectionTag,
+  StemDetectQuestion,
+  StemMix,
+  StepVelocity,
+  TrackId,
+} from '../types';
 import { TRACK_CATALOG } from '../data/curriculumBank';
 
 /**
@@ -806,6 +814,455 @@ class StudioSynthEngine {
     }
 
     return handle;
+  }
+
+  // ==================== Phase 03: DJ-1.4 Phrasing & Section DSP ====================
+
+  private scheduleNoiseSweep(ctx: AudioContext, out: AudioNode, startTime: number, durSec: number): void {
+    if (!this.noiseBuffer) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 3.0;
+    bp.frequency.setValueAtTime(320, startTime);
+    bp.frequency.exponentialRampToValueAtTime(5200, startTime + Math.max(0.1, durSec));
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.01, startTime);
+    g.gain.linearRampToValueAtTime(0.24, startTime + Math.max(0.1, durSec - 0.05));
+    g.gain.exponentialRampToValueAtTime(0.001, startTime + durSec);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(startTime);
+    src.stop(startTime + durSec + 0.02);
+  }
+
+  private scheduleSectionBar(
+    ctx: AudioContext,
+    out: AudioNode,
+    section: SectionTag,
+    style: 'techno' | 'dnb_2step',
+    barIdxInSection: number,
+    barStart: number,
+    secPerStep: number,
+    fakeoutTail = false
+  ): void {
+    const isDnb = style === 'dnb_2step';
+    if (section === 'buildup') {
+      const stepsToPlay = fakeoutTail ? 8 : 16;
+      const rollDiv = barIdxInSection >= 3 ? 1 : barIdxInSection >= 2 ? 2 : 4;
+      for (let s = 0; s < stepsToPlay; s++) {
+        const t = barStart + s * secPerStep;
+        if (s % rollDiv === 0) {
+          this.scheduleSnare(ctx, out, t, 0.25 + (barIdxInSection * 0.1 + s * 0.012), isDnb);
+        }
+        if (s % 4 === 0 && barIdxInSection < 2) {
+          this.scheduleKick(ctx, out, t, 0.65, !isDnb);
+        }
+      }
+      if (barIdxInSection === 0) {
+        this.scheduleNoiseSweep(ctx, out, barStart, secPerStep * (fakeoutTail ? 56 : 64));
+      }
+      return;
+    }
+
+    if (section === 'breakdown') {
+      if (barIdxInSection % 2 === 0) {
+        this.scheduleMinorStab(ctx, out, barStart, 174.61, secPerStep * 14, 0.22);
+      }
+      for (let s = 0; s < 16; s += 4) {
+        this.scheduleHat(ctx, out, barStart + (s + 2) * secPerStep, false, 0.12);
+      }
+      return;
+    }
+
+    for (let s = 0; s < 16; s++) {
+      const t = barStart + s * secPerStep;
+      const isBeat = s % 4 === 0;
+      const isDown = s === 0;
+      if (section === 'intro' || section === 'outro') {
+        if (isDnb && (s === 0 || s === 10)) this.scheduleKick(ctx, out, t, 0.78, false);
+        else if (!isDnb && isBeat) this.scheduleKick(ctx, out, t, 0.82, true);
+        if (s % 4 === 2) this.scheduleHat(ctx, out, t, false, section === 'intro' ? 0.13 : 0.11);
+        if (section === 'intro' && barIdxInSection >= 2 && s % 2 === 1) {
+          this.scheduleHat(ctx, out, t, false, 0.07);
+        }
+      } else {
+        // Drop
+        if (isDown && barIdxInSection === 0) this.scheduleCrash(ctx, out, t, 0.28);
+        if (isDnb) {
+          if (s === 0 || s === 10) this.scheduleKick(ctx, out, t, isDown ? 1.0 : 0.86, false);
+          if (s === 4 || s === 12) this.scheduleSnare(ctx, out, t, 0.68, true);
+          if (s === 7 || s === 9 || s === 15) this.scheduleSnare(ctx, out, t, 0.18, true);
+          if (s % 2 === 0) this.scheduleHat(ctx, out, t, s === 6 || s === 14, 0.18);
+          if (s === 0) this.scheduleBassNote(ctx, out, t, 43.65, secPerStep * 7.5, true, 0.45);
+          if (s === 10) this.scheduleBassNote(ctx, out, t, 49.0, secPerStep * 5.2, true, 0.39);
+        } else {
+          if (isBeat) this.scheduleKick(ctx, out, t, isDown ? 1.0 : 0.92, true);
+          if (s === 4 || s === 12) this.scheduleSnare(ctx, out, t, 0.34, false);
+          if (s % 4 === 2) this.scheduleHat(ctx, out, t, true, 0.22);
+          else if (s % 2 === 1) this.scheduleHat(ctx, out, t, false, 0.11);
+          if (s % 2 === 1 || s === 0) this.scheduleBassNote(ctx, out, t, 43.65, secPerStep * 1.4, false, 0.34);
+          if (isDown && barIdxInSection % 2 === 0) this.scheduleMinorStab(ctx, out, t, 174.61, 0.22, 0.18);
+        }
+      }
+    }
+  }
+
+  public playSectionClip(
+    section: SectionTag,
+    style: 'techno' | 'dnb_2step',
+    fakeout = false,
+    onDone?: () => void
+  ): PlaybackHandle {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const bpm = style === 'dnb_2step' ? 172 : 134;
+    const secPerStep = 60 / bpm / 4;
+    const barDur = secPerStep * 16;
+    const startAudioTime = ctx.currentTime + 0.12;
+    const bars = 4;
+
+    for (let b = 0; b < bars; b++) {
+      this.scheduleSectionBar(ctx, bus, section, style, b, startAudioTime + b * barDur, secPerStep, fakeout && b === 3);
+    }
+
+    const totalMs = (startAudioTime + bars * barDur - ctx.currentTime + 0.2) * 1000;
+    const endTimer = window.setTimeout(() => {
+      silence();
+      onDone?.();
+    }, Math.max(200, totalMs));
+
+    const stop = () => {
+      window.clearTimeout(endTimer);
+      silence();
+    };
+    this.activeStopFn = stop;
+    return {
+      stop,
+      getBeatAudioTimes: () => [],
+      getDownbeatAudioTimes: () => [],
+      getStartAudioTime: () => startAudioTime,
+      getBpm: () => bpm,
+      setStems: () => {},
+      triggerUnquantizedDrop: () => ctx.currentTime,
+    };
+  }
+
+  /**
+   * 32-bar structured arrangement (8 x 4-bar phrases) for DJ-1.4 boundary catching.
+   * Returns 7 exact internal phrase boundary AudioTimes (bars 5, 9, 13, 17, 21, 25, 29).
+   */
+  public startPhraseArrangementTrack(
+    style: 'techno' | 'dnb_2step',
+    onBarChange: (bar1Based: number, totalBars: number, phaseHint?: string) => void,
+    onComplete: (boundaryAudioTimes: number[], beatDurationSec: number) => void
+  ): PlaybackHandle {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const bpm = style === 'dnb_2step' ? 172 : 138;
+    const beatDur = 60 / bpm;
+    const secPerStep = beatDur / 4;
+    const barDur = beatDur * 4;
+    const totalBars = 32;
+    const startAudioTime = ctx.currentTime + 0.16;
+
+    const sectionOrder: SectionTag[] = [
+      'intro',
+      'intro',
+      'breakdown',
+      'buildup',
+      'drop',
+      'drop',
+      'outro',
+      'outro',
+    ];
+    const hintLabels = ['Intro 1', 'Intro 2', 'Breakdown', 'Build-up', 'Drop 1', 'Drop 2', 'Strip', 'Outro'];
+    const boundaryAudioTimes: number[] = [];
+    for (let p = 1; p < 8; p++) {
+      boundaryAudioTimes.push(startAudioTime + p * 4 * barDur);
+    }
+
+    let nextBar = 0;
+    let stopped = false;
+    const timers: number[] = [];
+
+    const tick = () => {
+      if (stopped) return;
+      while (nextBar < totalBars && startAudioTime + nextBar * barDur < ctx.currentTime + 0.35) {
+        const b = nextBar;
+        const pIdx = Math.floor(b / 4);
+        const t = startAudioTime + b * barDur;
+        this.scheduleSectionBar(ctx, bus, sectionOrder[pIdx], style, b % 4, t, secPerStep, false);
+        const delayMs = Math.max(0, (t - ctx.currentTime) * 1000);
+        timers.push(
+          window.setTimeout(() => {
+            if (!stopped) onBarChange(b + 1, totalBars, hintLabels[pIdx]);
+          }, delayMs)
+        );
+        nextBar++;
+      }
+
+      if (nextBar >= totalBars) {
+        const finishMs = Math.max(0, (startAudioTime + totalBars * barDur - ctx.currentTime + 0.25) * 1000);
+        timers.push(
+          window.setTimeout(() => {
+            if (!stopped) {
+              stopped = true;
+              silence();
+              onComplete([...boundaryAudioTimes], beatDur);
+            }
+          }, finishMs)
+        );
+        window.clearInterval(intervalId);
+      }
+    };
+
+    const intervalId = window.setInterval(tick, 40);
+    tick();
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(intervalId);
+      timers.forEach((id) => window.clearTimeout(id));
+      silence();
+    };
+    this.activeStopFn = stop;
+    return {
+      stop,
+      getBeatAudioTimes: () => [],
+      getDownbeatAudioTimes: () => [...boundaryAudioTimes],
+      getStartAudioTime: () => startAudioTime,
+      getBpm: () => bpm,
+      setStems: () => {},
+      triggerUnquantizedDrop: () => ctx.currentTime,
+    };
+  }
+
+  // ==================== Phase 03: DJ-1.5 Stem Detection, Freq Clash & Live Band Lab ====================
+
+  public playBandStemQuestion(q: StemDetectQuestion, onDone?: () => void): PlaybackHandle {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const secPerStep = 60 / q.bpm / 4;
+    const barDur = secPerStep * 16;
+    const startAudioTime = ctx.currentTime + 0.12;
+    const isDnb = q.style === 'dnb_2step';
+
+    for (let bar = 0; bar < 4; bar++) {
+      const changed = bar >= 2;
+      const playBand = (band: 'kick' | 'bass' | 'mid' | 'high') => {
+        if (q.targetBand !== band) return true;
+        return q.action === 'mute' ? !changed : changed;
+      };
+      const barStart = startAudioTime + bar * barDur;
+      for (let s = 0; s < 16; s++) {
+        const t = barStart + s * secPerStep;
+        if (playBand('kick')) {
+          if (isDnb && (s === 0 || s === 10)) this.scheduleKick(ctx, bus, t, s === 0 ? 1.0 : 0.85, false);
+          if (!isDnb && s % 4 === 0) this.scheduleKick(ctx, bus, t, s === 0 ? 1.0 : 0.9, q.style === 'techno');
+        }
+        if (playBand('bass')) {
+          if (isDnb && s === 0) this.scheduleBassNote(ctx, bus, t, 43.65, secPerStep * 7.5, true, 0.44);
+          else if (!isDnb && (s % 2 === 1 || s === 0)) this.scheduleBassNote(ctx, bus, t, 43.65, secPerStep * 1.4, false, 0.36);
+        }
+        if (playBand('mid')) {
+          if (s === 4 || s === 12) this.scheduleSnare(ctx, bus, t, 0.44, isDnb);
+          if (s === 0 && bar % 2 === 0) this.scheduleMinorStab(ctx, bus, t, 174.61, 0.28, 0.22);
+        }
+        if (playBand('high')) {
+          if (s % 2 === 0 || s % 4 === 2) this.scheduleHat(ctx, bus, t, s % 4 === 2, 0.2);
+        }
+      }
+    }
+
+    const endMs = Math.max(200, (startAudioTime + 4 * barDur - ctx.currentTime + 0.2) * 1000);
+    const tId = window.setTimeout(() => {
+      silence();
+      onDone?.();
+    }, endMs);
+    const stop = () => {
+      window.clearTimeout(tId);
+      silence();
+    };
+    this.activeStopFn = stop;
+    return {
+      stop,
+      getBeatAudioTimes: () => [],
+      getDownbeatAudioTimes: () => [],
+      getStartAudioTime: () => startAudioTime,
+      getBpm: () => q.bpm,
+      setStems: () => {},
+      triggerUnquantizedDrop: () => ctx.currentTime,
+    };
+  }
+
+  public playFreqClashQuestion(q: FreqClashQuestion, onDone?: () => void): PlaybackHandle {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const secPerStep = 60 / q.bpm / 4;
+    const barDur = secPerStep * 16;
+    const startAudioTime = ctx.currentTime + 0.12;
+    const isDnb = q.style === 'dnb_2step';
+
+    for (let bar = 0; bar < 4; bar++) {
+      const barStart = startAudioTime + bar * barDur;
+      for (let s = 0; s < 16; s++) {
+        const t = barStart + s * secPerStep;
+        if (isDnb && (s === 0 || s === 10)) this.scheduleKick(ctx, bus, t, 0.9, false);
+        else if (!isDnb && s % 4 === 0) this.scheduleKick(ctx, bus, t, 0.88, true);
+        if (s === 4 || s === 12) this.scheduleSnare(ctx, bus, t, 0.36, isDnb);
+
+        // Primary track bass
+        if (s % 4 === 0) this.scheduleBassNote(ctx, bus, t, 43.65, secPerStep * 3.2, isDnb, 0.34);
+
+        if (q.clashType === 'low_clash') {
+          // Competing dissonant sub-bass right on top!
+          if (s % 2 === 0) this.scheduleBassNote(ctx, bus, t, 46.25, secPerStep * 2.8, true, 0.42);
+        } else if (q.clashType === 'mid_clash') {
+          if (s === 0 || s === 6 || s === 10) {
+            this.scheduleMinorStab(ctx, bus, t, 174.61, 0.35, 0.24);
+            this.scheduleMinorStab(ctx, bus, t, 185.0, 0.35, 0.26); // Minor-2nd dissonance clash!
+          }
+        } else if (q.clashType === 'high_clash') {
+          this.scheduleHat(ctx, bus, t, true, 0.32);
+          this.scheduleHat(ctx, bus, t + secPerStep * 0.5, false, 0.28);
+        } else {
+          // Clean blend: single crisp bass + complementary light hat/stab
+          if (s % 4 === 2) this.scheduleHat(ctx, bus, t, true, 0.17);
+          if (s === 0 && bar % 2 === 0) this.scheduleMinorStab(ctx, bus, t, 174.61, 0.24, 0.16);
+        }
+      }
+    }
+
+    const endMs = Math.max(200, (startAudioTime + 4 * barDur - ctx.currentTime + 0.2) * 1000);
+    const tId = window.setTimeout(() => {
+      silence();
+      onDone?.();
+    }, endMs);
+    const stop = () => {
+      window.clearTimeout(tId);
+      silence();
+    };
+    this.activeStopFn = stop;
+    return {
+      stop,
+      getBeatAudioTimes: () => [],
+      getDownbeatAudioTimes: () => [],
+      getStartAudioTime: () => startAudioTime,
+      getBpm: () => q.bpm,
+      setStems: () => {},
+      triggerUnquantizedDrop: () => ctx.currentTime,
+    };
+  }
+
+  public startBandLabLoop(getBands: () => { kick: boolean; bass: boolean; mid: boolean; high: boolean }): () => void {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const secPerStep = 60 / 134 / 4;
+    let step = 0;
+    let nextTime = ctx.currentTime + 0.08;
+    let stopped = false;
+
+    const tick = () => {
+      if (stopped) return;
+      while (nextTime < ctx.currentTime + 0.12) {
+        const s = step % 16;
+        const bar = Math.floor(step / 16);
+        const bands = getBands();
+        if (bands.kick && s % 4 === 0) this.scheduleKick(ctx, bus, nextTime, s === 0 ? 1.0 : 0.9, true);
+        if (bands.bass && (s % 2 === 1 || s === 0)) this.scheduleBassNote(ctx, bus, nextTime, 43.65, secPerStep * 1.4, false, 0.36);
+        if (bands.mid) {
+          if (s === 4 || s === 12) this.scheduleSnare(ctx, bus, nextTime, 0.38, false);
+          if (s === 0 && bar % 2 === 0) this.scheduleMinorStab(ctx, bus, nextTime, 174.61, 0.25, 0.2);
+        }
+        if (bands.high && (s % 4 === 2 || s % 2 === 1)) this.scheduleHat(ctx, bus, nextTime, s % 4 === 2, 0.18);
+        nextTime += secPerStep;
+        step++;
+      }
+    };
+    const intervalId = window.setInterval(tick, 25);
+    tick();
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(intervalId);
+      silence();
+    };
+    this.activeStopFn = stop;
+    return stop;
+  }
+
+  // ==================== Phase 03: MP-1.1 16-Step Drum Machine Loop ====================
+
+  public startSequencerLoop(params: {
+    getGrid: () => StepVelocity[][];
+    getBpm: () => number;
+    getSwingPct: () => number;
+    onStep: (stepIndex: number) => void;
+  }): () => void {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    let step = 0;
+    let nextTime = ctx.currentTime + 0.08;
+    let stopped = false;
+    const timers: number[] = [];
+
+    const velScale = (v: StepVelocity): number => (v === 1 ? 0.24 : v === 2 ? 0.72 : v === 3 ? 1.0 : 0);
+
+    const tick = () => {
+      if (stopped) return;
+      const bpm = Math.max(80, Math.min(200, params.getBpm()));
+      const secPerStep = 60 / bpm / 4;
+      const swingPct = Math.max(0, Math.min(40, params.getSwingPct()));
+      const isDnb = bpm >= 160;
+
+      while (nextTime < ctx.currentTime + 0.12) {
+        const s = step % 16;
+        const swingDelay = s % 2 === 1 ? (swingPct / 100) * secPerStep * 0.66 : 0;
+        const playT = nextTime + swingDelay;
+        const grid = params.getGrid();
+
+        const k = grid[0]?.[s] ?? 0;
+        const sn = grid[1]?.[s] ?? 0;
+        const ch = grid[2]?.[s] ?? 0;
+        const oh = grid[3]?.[s] ?? 0;
+
+        if (k > 0) this.scheduleKick(ctx, bus, playT, velScale(k), !isDnb);
+        if (sn > 0) this.scheduleSnare(ctx, bus, playT, velScale(sn) * 0.72, isDnb);
+        if (ch > 0) this.scheduleHat(ctx, bus, playT, false, velScale(ch) * 0.22);
+        if (oh > 0) this.scheduleHat(ctx, bus, playT, true, velScale(oh) * 0.25);
+
+        const delayMs = Math.max(0, (playT - ctx.currentTime) * 1000);
+        timers.push(window.setTimeout(() => !stopped && params.onStep(s), delayMs));
+
+        nextTime += secPerStep;
+        step++;
+      }
+    };
+
+    const intervalId = window.setInterval(tick, 25);
+    tick();
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(intervalId);
+      timers.forEach((id) => window.clearTimeout(id));
+      silence();
+    };
+    this.activeStopFn = stop;
+    return stop;
   }
 }
 

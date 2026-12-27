@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ai-dj-academy-v021';
+const CACHE_NAME = 'ai-dj-academy-v030';
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

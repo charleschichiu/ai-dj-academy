@@ -1,4 +1,15 @@
-import type { BpmCompareQuestion, EarJudgeQuestion, TrackId, TrackSpec } from '../types';
+import type {
+  BpmCompareQuestion,
+  DualDeckTrackId,
+  DualDeckTrackSpec,
+  EarJudgeQuestion,
+  FreqClashQuestion,
+  SectionClassifyQuestion,
+  SequencerChallenge,
+  StemDetectQuestion,
+  TrackId,
+  TrackSpec,
+} from '../types';
 
 export const TRACK_CATALOG: Record<TrackId, TrackSpec> = {
   'pulse-124': {
@@ -209,3 +220,185 @@ export const BPM_COMPARE_BANK: BpmCompareQuestion[] = [
     explanation: '精细差值挑战（-2 BPM）：高速 DnB 中 B 轨 172 BPM 略慢于 A 轨 174 BPM，数清 2/4 拍 Snare 就能稳稳分辨。',
   },
 ];
+
+// ==================== Phase 03 Banks ====================
+
+export const SECTION_CLASSIFY_BANK: SectionClassifyQuestion[] = [
+  {
+    id: 'sec-01',
+    style: 'techno',
+    bpm: 134,
+    section: 'intro',
+    prompt: '这段 4 小节 Techno 最可能位于整首歌的哪个段落？',
+    explanation: '仅保留底鼓和轻踩镲、没有主贝斯和厚重和弦——典型的 DJ 友好 Intro，方便叠歌。',
+  },
+  {
+    id: 'sec-02',
+    style: 'techno',
+    bpm: 134,
+    section: 'breakdown',
+    prompt: '听这段抽空了底鼓的能量变化，它属于哪个段落？',
+    explanation: '抽走底鼓与 Sub Bass，只留和弦氛围营造悬念与呼吸感，这是典型的 Breakdown（抽空过渡段）。',
+  },
+  {
+    id: 'sec-03',
+    style: 'techno',
+    bpm: 134,
+    section: 'buildup',
+    prompt: '听这段军鼓加密与噪声上扬，它正在做什么功能？',
+    explanation: '军鼓从四分加速到十六分滚奏并叠加滤波扫频，正在蓄力拉高张力（Build-up）。',
+  },
+  {
+    id: 'sec-04',
+    style: 'techno',
+    bpm: 134,
+    section: 'drop',
+    prompt: '这一段的能量特征属于哪个段落？',
+    explanation: '第 1 拍 Crash 砸下，满能量底鼓、滚动 Sub Bass 与小三和弦同时回归——正宗 Drop。',
+  },
+  {
+    id: 'sec-05',
+    style: 'dnb_2step',
+    bpm: 172,
+    section: 'buildup',
+    fakeout: true,
+    prompt: '【留白陷阱题】结尾突然安静半小节，这一整段整体属于哪个段落？',
+    explanation: '结尾 2 拍突然抽空是经典 Drop 前 Fakeout（假停顿），整段核心功能仍是推向爆发的 Build-up。',
+  },
+  {
+    id: 'sec-06',
+    style: 'dnb_2step',
+    bpm: 172,
+    section: 'drop',
+    prompt: '在 172 BPM 碎拍中，这段重型 Reese Bass 与完整 2-Step 鼓组属于？',
+    explanation: '低音、切分底鼓与清脆军鼓满编制轰鸣，属于 DnB 的主体 Drop 段落。',
+  },
+  {
+    id: 'sec-07',
+    style: 'techno',
+    bpm: 134,
+    section: 'outro',
+    prompt: '这段逐步剥离旋律、只剩规律鼓点骨架的结尾段是？',
+    explanation: '能量收敛、元素极简但保持规整底鼓——标准的 Outro，专供下一首歌平稳混入。',
+  },
+];
+
+export const STEM_DETECT_BANK: StemDetectQuestion[] = [
+  { id: 'st-01', style: 'four_on_floor', bpm: 124, action: 'mute', targetBand: 'kick', prompt: '后 2 小节中，哪一个声音元素突然消失了？', explanation: '消失的是最沉、每拍一锤的底鼓（Kick），持续低音仍在嗡鸣。' },
+  { id: 'st-02', style: 'techno', bpm: 134, action: 'mute', targetBand: 'bass', prompt: '对比前 2 小节与后 2 小节：少了哪个元素？', explanation: '底鼓“咚”还在，但垫在底鼓缝隙里的滚动低音（Sub Bass）被切掉了。' },
+  { id: 'st-03', style: 'techno', bpm: 134, action: 'mute', targetBand: 'high', prompt: '听辨后 2 小节少了哪一层声音？', explanation: '清脆的嘶嘶声高频踩镲（Hi-Hat）消失了，整体瞬间失去推进光泽。' },
+  { id: 'st-04', style: 'techno', bpm: 134, action: 'mute', targetBand: 'mid', prompt: '后 2 小节中，哪一层声音被移除了？', explanation: '中频段的小三和弦 Stab 与军鼓主体消失，只剩底鼓低音与高频踩镲。' },
+  { id: 'st-05', style: 'dnb_2step', bpm: 172, action: 'add', targetBand: 'bass', prompt: '后 2 小节突然加入了哪一层元素？', explanation: '厚重的 Reese Sub Bass 在后 2 小节突然垫入，瞬间填满低频厚度。' },
+  { id: 'st-06', style: 'four_on_floor', bpm: 124, action: 'add', targetBand: 'high', prompt: '对比前后 2 小节：新增了哪一层？', explanation: '后 2 小节加入了高频 Hi-Hat 律动，空间明亮度和速度感立刻提升。' },
+  { id: 'st-07', style: 'techno', bpm: 134, action: 'add', targetBand: 'mid', prompt: '后 2 小节突然出现的是哪个频段元素？', explanation: '暗调合成器 Stab 落在中频区，是电子乐最抓耳的记忆动机。' },
+  { id: 'st-08', style: 'techno', bpm: 134, action: 'add', targetBand: 'kick', prompt: '听辨后 2 小节突然进场的是哪一个？', explanation: '清晰有力的底鼓 Kick 瞬间把飘浮的氛围重新钉回地面。' },
+  { id: 'st-09', style: 'dnb_2step', bpm: 172, action: 'mute', targetBand: 'kick', prompt: '高速 DnB 中后 2 小节被抽掉了什么？', explanation: '军鼓“哒”和高频仍在跑，但 1 拍和 3 拍半的底鼓脉冲被抽空了。' },
+  { id: 'st-10', style: 'techno', bpm: 134, action: 'mute', targetBand: 'bass', prompt: '注意区分底鼓与低音：后 2 小节切掉了什么？', explanation: '这是混音台最常用的动作——切掉低音线（Bass），为新歌让出低频空间。' },
+];
+
+export const FREQ_CLASH_BANK: FreqClashQuestion[] = [
+  { id: 'cl-01', style: 'techno', bpm: 134, clashType: 'low_clash', prompt: '两轨正在同时播放，听听频谱哪里“打架”了？', explanation: '两条满额低音/Sub Bass 同时堆叠，低频浑浊发闷——这就是 DJ 最忌讳的“双低频轰鸣”。' },
+  { id: 'cl-02', style: 'techno', bpm: 134, clashType: 'clean_blend', prompt: '这段双轨叠加听感如何？', explanation: '一轨已经让出了低频空间，两轨节奏与音色层次分明——干净漂亮的融合（Clean Blend）。' },
+  { id: 'cl-03', style: 'techno', bpm: 134, clashType: 'mid_clash', prompt: '听辨这两轨叠加时最刺耳冲突的频段：', explanation: '两组不协和的中频合成器 Stab 同时抢戏，听感杂乱拥挤。' },
+  { id: 'cl-04', style: 'dnb_2step', bpm: 172, clashType: 'high_clash', prompt: '这段叠加在哪个频段出现了明显毛刺感？', explanation: '两组过亮的 16 分高频踩镲与噪声同时叠满，高频刺耳发飘。' },
+  { id: 'cl-05', style: 'dnb_2step', bpm: 172, clashType: 'low_clash', prompt: '高速 DnB 双轨叠加：最严重的听觉问题是？', explanation: '两条 Reese Sub Bass 同时轰响，底鼓完全被淹没在浑浊低频泥潭里。' },
+  { id: 'cl-06', style: 'techno', bpm: 134, clashType: 'clean_blend', prompt: '判断这段双轨混音叠加的状态：', explanation: '低频清晰单一、中高频错落有致，无明显频段冲突。' },
+  { id: 'cl-07', style: 'techno', bpm: 134, clashType: 'mid_clash', prompt: '听辨哪个频段在打架抢注意力？', explanation: '两个音高冲突的中频主题同时发声，需要拉低其中一轨 Mid EQ。' },
+];
+
+export const DUAL_DECK_TRACKS: Record<DualDeckTrackId, DualDeckTrackSpec> = {
+  'deck-pulse-124': {
+    id: 'deck-pulse-124',
+    title: 'Grid Zero 124 (Deck A)',
+    genre: 'Deep 4/4 Foundation',
+    bpm: 124,
+    style: 'four_on_floor',
+    voicing: 'A',
+    rootFreq: 43.65,
+    description: '124 BPM 清晰四拍 A 组音色（低音 F1，方波脉冲）。',
+  },
+  'deck-pulse-126': {
+    id: 'deck-pulse-126',
+    title: 'Pulse Shift 126 (Deck B)',
+    genre: 'Deep 4/4 Foundation',
+    bpm: 126,
+    style: 'four_on_floor',
+    voicing: 'B',
+    rootFreq: 49.0,
+    description: '126 BPM 清晰四拍 B 组音色（锯齿波与反拍和弦，便于双轨听辨分离）。',
+  },
+  'deck-techno-132': {
+    id: 'deck-techno-132',
+    title: 'Iron Valve 132 (Deck A)',
+    genre: 'Driving Techno',
+    bpm: 132,
+    style: 'techno',
+    voicing: 'A',
+    rootFreq: 43.65,
+    description: '132 BPM 工业暗调 Techno（A 轨参考曲）。',
+  },
+  'deck-techno-136': {
+    id: 'deck-techno-136',
+    title: 'Concrete Tunnel 136 (Deck B)',
+    genre: 'Driving Techno',
+    bpm: 136,
+    style: 'techno',
+    voicing: 'B',
+    rootFreq: 51.91,
+    description: '136 BPM 高推力 Techno（B 轨对拍/混音挑战曲）。',
+  },
+  'deck-dnb-170': {
+    id: 'deck-dnb-170',
+    title: 'Roller Signal 170 (Deck A)',
+    genre: '2-Step Drum & Bass',
+    bpm: 170,
+    style: 'dnb_2step',
+    voicing: 'A',
+    rootFreq: 43.65,
+    description: '170 BPM 2-Step DnB 骨架（A 轨）。',
+  },
+  'deck-dnb-174': {
+    id: 'deck-dnb-174',
+    title: 'Sub Pressure 174 (Deck B)',
+    genre: '2-Step Drum & Bass',
+    bpm: 174,
+    style: 'dnb_2step',
+    voicing: 'B',
+    rootFreq: 49.0,
+    description: '174 BPM 2-Step DnB（B 轨进阶挑战）。',
+  },
+};
+
+export const SEQUENCER_CHALLENGES: SequencerChallenge[] = [
+  {
+    id: 'seq-techno-1',
+    title: '还原挑战 1 · 经典 4/4 Techno 骨架',
+    style: 'techno',
+    bpm: 134,
+    swingPct: 0,
+    prompt: '先播放示范鼓组，听出底鼓、反拍军鼓和踩镲落点，在空白网格中还原它！',
+    reference: [
+      [3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // Kick: 1,5,9,13
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // Snare: 5,13
+      [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1], // Closed Hat: 16th off
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0], // Open Hat: upbeat
+    ],
+    explanation: 'Techno 的催眠推进感来自 4/4 稳底鼓 + 反拍 Open Hat（第 3/7/11/15 格）+ 轻踩镲填缝。',
+  },
+  {
+    id: 'seq-dnb-1',
+    title: '还原挑战 2 · 经典 2-Step Drum & Bass',
+    style: 'dnb_2step',
+    bpm: 172,
+    swingPct: 0,
+    prompt: '听辨经典 2-Step DnB：抓住“第 1 格 + 第 11 格切分底鼓”与“5/13 格清脆军鼓 + 幽灵轻军鼓”。',
+    reference: [
+      [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0], // Kick: 1 & 11
+      [0, 0, 0, 0, 3, 0, 0, 1, 0, 1, 0, 0, 3, 0, 0, 1], // Snare: 5,13 + ghosts 8,10,16
+      [2, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0], // Closed Hat: 8ths
+      [0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0], // Open Hat accents
+    ],
+    explanation: 'DnB 绝对不是 4/4 底鼓：第 2 下底鼓挪到第 11 格形成跳跃切分，加上力度极轻的 Ghost Snare 瞬间滚起来。',
+  },
+];
+

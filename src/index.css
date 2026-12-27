@@ -1049,6 +1049,268 @@ select {
   color: var(--amber);
 }
 
+/* ==================== Phase 03 Studio Modules ==================== */
+
+.roadmap-item.clickable {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.roadmap-item.clickable:hover {
+  border-color: var(--amber);
+  background: var(--bg-surface);
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.chapter-nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.subskill-strip {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: -6px;
+}
+
+.subskill-pill {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-deck);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.subskill-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.subskill-pill.active {
+  background: var(--bg-surface);
+  border-color: var(--amber);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.subskill-pill.mastered .pill-dot {
+  background: var(--emerald);
+}
+
+.pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+}
+
+/* Tier 2 Dual-Deck Console */
+
+.tier2-console {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.deck-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.deck-card {
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.deck-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.waveform-canvas {
+  width: 100%;
+  height: 68px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: #0d1013;
+  display: block;
+}
+
+.tempo-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.tempo-strip input[type='range'] {
+  width: 100%;
+  margin-top: 4px;
+  accent-color: var(--amber);
+}
+
+.mixer-strip {
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  align-items: center;
+}
+
+.fader-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.fader-box input[type='range'] {
+  width: 100%;
+  accent-color: var(--amber);
+}
+
+.master-meter-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meter-bar-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--bg-deck);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.meter-bar-fill {
+  height: 100%;
+  transition: width 40ms linear;
+}
+
+.meter-bar-fill.ok {
+  background: var(--emerald);
+}
+
+.meter-bar-fill.warn {
+  background: var(--amber);
+}
+
+.meter-bar-fill.clip {
+  background: var(--vermilion);
+}
+
+/* MP-1.1 16-Step Sequencer */
+
+.seq-wrap {
+  overflow-x: auto;
+  padding: 10px;
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+
+.seq-grid {
+  display: grid;
+  grid-template-columns: 92px repeat(16, minmax(26px, 1fr));
+  gap: 4px;
+  align-items: center;
+  min-width: 560px;
+}
+
+.seq-row-contents {
+  display: contents;
+}
+
+.seq-row-label {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  padding-right: 4px;
+}
+
+.seq-step-head {
+  text-align: center;
+  font-size: 10px;
+  color: var(--ink-muted);
+  padding-bottom: 2px;
+}
+
+.seq-step-head.downbeat {
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.seq-step-head.active {
+  color: var(--emerald);
+  text-decoration: underline;
+}
+
+.seq-pad {
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-deck);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #0d1013;
+  transition: background 80ms ease, border-color 80ms ease;
+}
+
+.seq-pad.beat-start {
+  border-left: 2px solid var(--border-strong);
+}
+
+.seq-pad.vel-1 {
+  background: rgba(232, 155, 60, 0.32);
+  color: var(--ink-primary);
+  border-color: rgba(232, 155, 60, 0.5);
+}
+
+.seq-pad.vel-2 {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.seq-pad.vel-3 {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+.seq-pad.playing {
+  box-shadow: inset 0 0 0 2px var(--ink-primary);
+}
+
 @media (max-width: 680px) {
   .studio-topbar {
     padding: 10px 14px;

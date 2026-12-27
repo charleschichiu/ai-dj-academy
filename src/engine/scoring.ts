@@ -5,9 +5,15 @@ import type {
   CalibrationRecord,
   ErrorCode,
   FeedbackCardData,
+  FreqClashQuestion,
   LiveTapJudgement,
+  SectionClassifyQuestion,
+  SequencerChallenge,
+  SequencerPattern,
+  SessionContext,
   SkillId,
   SkillProfile,
+  StemDetectQuestion,
   TrajectoryInsight,
 } from '../types';
 
@@ -294,18 +300,44 @@ export function analyzeTimingTrajectory(
   };
 }
 
+const B_TIER_SKILLS = new Set<SkillId>(['DJ-1.3', 'DJ-1.4', 'DJ-1.5', 'MP-1.1']);
+
 /**
  * Counts independent formal blind passes for Automaticity progress (1/3 -> 3/3).
  * Never alters or deletes historical failures.
  */
 export function computeStablePassCount(attempts: AttemptRecord[], skillId: SkillId): number {
+  const isBTier = B_TIER_SKILLS.has(skillId);
   return attempts.filter(
     (a) =>
       a.skillId === skillId &&
       a.countedForMastery &&
       a.passed &&
-      (a.lessonStep === 'transfer_test' || a.lessonStep === 'delayed_review' || skillId === 'DJ-1.3')
+      (isBTier || a.lessonStep === 'transfer_test' || a.lessonStep === 'delayed_review')
   ).length;
+}
+
+/**
+ * Due Spaced Review Selector (CURRICULUM.md §4.4):
+ * - Home session: returns up to 2 due skills (A-tier or B-tier), sorted by reviewPriority desc.
+ * - Lunch break: returns up to 2 due B-tier (Bluetooth-safe) skills only.
+ */
+export function getDueReviewSkills(
+  skills: SkillProfile[],
+  scene: SessionContext,
+  nowDate: Date = new Date()
+): SkillProfile[] {
+  const nowMs = nowDate.getTime();
+  return skills
+    .filter((s) => {
+      if (s.status !== 'mastered' && s.status !== 'review_due') return false;
+      if (!s.nextReviewAt) return false;
+      if (scene === 'lunch_quick' && s.tier !== 'B_bluetooth_safe') return false;
+      const dueMs = new Date(s.nextReviewAt).getTime();
+      return !Number.isNaN(dueMs) && dueMs <= nowMs;
+    })
+    .sort((a, b) => b.reviewPriority - a.reviewPriority)
+    .slice(0, 2);
 }
 
 /**
@@ -729,7 +761,7 @@ export function evaluateBpmCompare(
         ? `答对 ${correct}/${total} 题，其中有 ${missedHiHatTrap} 道「高频 Hi-Hat 密度陷阱题」中招——你把更密集的 16 分高频误判成了“BPM 更快”。`
         : `答对 ${correct}/${total} 题（准确率 ${Math.round(accuracy * 100)}%），在 ±2–4 BPM 小差值上还需多听对比。`,
     feedForward: passed
-      ? '你已通过 DJ-1.3 听辨方向考核并计入档案（粗调 Tempo 滑块实操将在 Phase 03 双轨台开放）。'
+      ? '已正式解锁双轨调速训练（Level 2 · DJ-2.2）！可直接进入双播放器用耳朵驯服 BPM。'
       : '秘诀：听 B 轨时刻意忽略嘶嘶声高频，只用脖子跟着最沉的底鼓（或 DnB 的 2/4 拍军鼓）点头，再比对点头速度！',
     correctiveAction: !passed
       ? {
@@ -749,6 +781,652 @@ export function evaluateBpmCompare(
     },
     detectedErrorCodes: errors,
     feedback,
+  };
+}
+
+/**
+ * DJ-1.4: Phrasing & Song Structure Evaluation (B-tier Bluetooth-Safe)
+ * Criteria (SKILL_MAP DJ-1.4 [Agent 教学假设]):
+ * - sectionAccuracy >= 0.85 (>= 6/7)
+ * - phraseBoundaryHitRate >= 0.85 (>= 6/7 internal boundaries within ±1 beat)
+ */
+export function evaluatePhrasingStructure(params: {
+  sectionQuestions: SectionClassifyQuestion[];
+  sectionAnswers: Array<{ questionId: string; choice: SectionClassifyQuestion['section'] }>;
+  phraseMarkAudioTimes: number[];
+  boundaryAudioTimes: number[];
+  beatDurationSec: number;
+}): EvaluationOutcome {
+  let correctSections = 0;
+  let fakeoutMissed = false;
+  for (const q of params.sectionQuestions) {
+    const ans = params.sectionAnswers.find((a) => a.questionId === q.id);
+    if (ans && ans.choice === q.section) {
+      correctSections++;
+    } else if (q.fakeout) {
+      fakeoutMissed = true;
+    }
+  }
+  const secTotal = params.sectionQuestions.length;
+  const sectionAccuracy = secTotal > 0 ? round1((correctSections / secTotal) * 100) / 100 : 0;
+
+  // Match phrase marks within ±1 beat, guarding against spam-mashing
+  const tolSec = params.beatDurationSec * 1.0;
+  const bTotal = params.boundaryAudioTimes.length;
+  const excessiveSpam = bTotal > 0 && params.phraseMarkAudioTimes.length > bTotal * 1.4;
+  const usedMarks = new Set<number>();
+  let matchedBoundaries = 0;
+  for (const bTime of params.boundaryAudioTimes) {
+    let bestIdx = -1;
+    let bestErr = Infinity;
+    for (let i = 0; i < params.phraseMarkAudioTimes.length; i++) {
+      if (usedMarks.has(i)) continue;
+      const err = Math.abs(params.phraseMarkAudioTimes[i] - bTime);
+      if (err < bestErr) {
+        bestErr = err;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1 && bestErr <= tolSec) {
+      usedMarks.add(bestIdx);
+      matchedBoundaries++;
+    }
+  }
+  const phraseBoundaryHitRate = bTotal > 0 ? round1((matchedBoundaries / bTotal) * 100) / 100 : 0;
+
+  const errors: ErrorCode[] = [];
+  if (fakeoutMissed) errors.push('FAKEOUT_MISSED');
+  if (sectionAccuracy < 0.85) errors.push('SECTION_ROLE_CONFUSION');
+  if (phraseBoundaryHitRate < 0.85 || excessiveSpam) errors.push('PHRASE_DRIFT_LOST');
+
+  const passed = sectionAccuracy >= 0.85 && phraseBoundaryHitRate >= 0.85 && !excessiveSpam;
+
+  return {
+    passed,
+    metrics: {
+      sectionAccuracy,
+      phraseBoundaryHitRate,
+      correctItems: correctSections + matchedBoundaries,
+      totalItems: secTotal + bTotal,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: true,
+      feedUp: '达标线：段落分类 ≥ 85% · 32 小节乐句边界标记 ≥ 85%（误差 ≤ ±1 拍，无乱按）',
+      feedBack: passed
+        ? '你已经能听懂电子音乐的“呼吸周期”，不再只盯着单拍死数了。'
+        : excessiveSpam
+          ? '检测到过多标记点击，请只在“新乐器进出或能量明显换挡”的小节第 1 拍按 1 下。'
+          : fakeoutMissed
+            ? '被 Drop 前的留白 Fakeout 骗到了——短暂停顿不等于进入 Breakdown。'
+            : sectionAccuracy < 0.85
+              ? '段落功能还有混淆（重点区分抽掉底鼓的 Breakdown 与滚动升压的 Build-up）。'
+              : '乐句边界稍有跟丢，试着用“1-2-3-4 / 2-2-3-4 / 3-2-3-4 / 4-2-3-4”在心里默数每 4 小节的变化点。',
+      feedForward: passed
+        ? '已解锁推子平滑交接课（DJ-2.4）与音乐结构感地基，继续收尾 Level 1 或直上双轨台！'
+        : '重新听一遍示范里的“Intro → Breakdown → Build-up → Drop”能量对比，数清每 4 小节第 1 拍的换挡感。',
+    },
+  };
+}
+
+/**
+ * DJ-1.5: Stems & Frequency Band Conflict Evaluation (B-tier Bluetooth-Safe)
+ * Criteria (SKILL_MAP DJ-1.5 [Agent 教学假设]):
+ * - stemAccuracy >= 0.90 (>= 9/10)
+ * - clashAccuracy >= 0.85 (>= 6/7)
+ */
+export function evaluateFrequencyBands(params: {
+  stemQuestions: StemDetectQuestion[];
+  stemAnswers: Array<{ questionId: string; choice: StemDetectQuestion['targetBand'] }>;
+  clashQuestions: FreqClashQuestion[];
+  clashAnswers: Array<{ questionId: string; choice: FreqClashQuestion['clashType'] }>;
+}): EvaluationOutcome {
+  let stemCorrect = 0;
+  let kickBassErrors = 0;
+  for (const q of params.stemQuestions) {
+    const ans = params.stemAnswers.find((a) => a.questionId === q.id);
+    if (ans && ans.choice === q.targetBand) {
+      stemCorrect++;
+    } else if (
+      ans &&
+      ((q.targetBand === 'kick' && ans.choice === 'bass') || (q.targetBand === 'bass' && ans.choice === 'kick'))
+    ) {
+      kickBassErrors++;
+    }
+  }
+
+  let clashCorrect = 0;
+  let lowClashMissed = 0;
+  for (const q of params.clashQuestions) {
+    const ans = params.clashAnswers.find((a) => a.questionId === q.id);
+    if (ans && ans.choice === q.clashType) {
+      clashCorrect++;
+    } else if (q.clashType === 'low_clash') {
+      lowClashMissed++;
+    }
+  }
+
+  const stemAccuracy =
+    params.stemQuestions.length > 0 ? round1((stemCorrect / params.stemQuestions.length) * 100) / 100 : 0;
+  const clashAccuracy =
+    params.clashQuestions.length > 0 ? round1((clashCorrect / params.clashQuestions.length) * 100) / 100 : 0;
+
+  const errors: ErrorCode[] = [];
+  if (kickBassErrors > 0) errors.push('KICK_BASS_CONFUSION');
+  if (lowClashMissed > 0) errors.push('LOW_CLASH_DEAFNESS');
+  if (stemAccuracy < 0.9 && kickBassErrors === 0) errors.push('BAND_CHANGE_MISSED');
+
+  const passed = stemAccuracy >= 0.9 && clashAccuracy >= 0.85;
+
+  return {
+    passed,
+    metrics: {
+      stemAccuracy,
+      clashAccuracy,
+      correctItems: stemCorrect + clashCorrect,
+      totalItems: params.stemQuestions.length + params.clashQuestions.length,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: true,
+      feedUp: '达标线：单元素增减 ≥ 90% · 双轨频段冲突诊断 ≥ 85%',
+      feedBack: passed
+        ? '低/中/高频的分离听觉已经成形——这正是后续 Level 3 做干净 Bass Swap 的核心耳朵。'
+        : lowClashMissed > 0
+          ? '漏判了低频双轨打架：双 Bass 叠加时听感会发“闷、糊、喘不过气”，而不是更劲爆。'
+          : kickBassErrors > 0
+            ? '把底鼓瞬态（Kick）与持续低音（Bass）混在了一起：Kick 是短促的“咚！”，Bass 是铺底的“嗡—”。'
+            : '有个别中高频细微增减没抓住，切换上方实时 Solo/Mute 按钮反复听对比最有效。',
+      feedForward: passed
+        ? 'Level 1 全部 5 关若已达成，音乐制作分支 16-Step 鼓机（MP-1.1）也会自动为你解锁！'
+        : '回到实时分轨台单独开关 Kick 与 Sub Bass 各听 2 小节，再重新挑战频段盲测。',
+    },
+  };
+}
+
+/**
+ * DJ-2.1: Cue Point Placement & Beat-1 Launch Precision
+ * Criteria (SKILL_MAP DJ-2.1 [Agent 教学假设]):
+ * - |cuePointErrorMs| <= 15 ms relative to true randomized first beat
+ * - >= 4 of 5 launches within ±35 ms after subtracting calibratedOffsetMs
+ */
+export function evaluateCueAndLaunch(params: {
+  cuePointSec: number;
+  trueFirstBeatSec: number;
+  launchAudioErrorsMs: number[];
+  calibratedOffsetMs: number;
+  countedForMastery: boolean;
+}): EvaluationOutcome {
+  const cuePointErrorMs = round1((params.cuePointSec - params.trueFirstBeatSec) * 1000);
+  const absCueErr = Math.abs(cuePointErrorMs);
+  const correctedLaunches = params.launchAudioErrorsMs.map((e) => round1(e - params.calibratedOffsetMs));
+  const goodLaunches = correctedLaunches.filter((e) => Math.abs(e) <= 35).length;
+  const totalLaunches = correctedLaunches.length;
+  const hitRate = totalLaunches > 0 ? round1((goodLaunches / totalLaunches) * 100) / 100 : 0;
+  const meanAsync = round1(mean(correctedLaunches));
+  const sdMs = round1(sampleSd(correctedLaunches));
+
+  const errors: ErrorCode[] = [];
+  if (cuePointErrorMs < -15) errors.push('CUE_ON_SILENCE');
+  if (cuePointErrorMs > 15) errors.push('CUE_LATE_TRANSIENT');
+  if (goodLaunches < 4 && totalLaunches > 0) {
+    if (meanAsync > 20) errors.push('LATE_LAUNCH_REACTION');
+    else if (meanAsync < -20) errors.push('EARLY_LAUNCH_RUSH');
+  }
+
+  const passed = absCueErr <= 15 && totalLaunches >= 5 && goodLaunches >= 4;
+
+  return {
+    passed,
+    metrics: {
+      cuePointErrorMs,
+      hitRate,
+      meanAsynchronyMs: meanAsync,
+      timingSdMs: sdMs,
+      correctItems: goodLaunches,
+      totalItems: totalLaunches,
+      perBeatErrorsMs: correctedLaunches,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: params.countedForMastery,
+      feedUp: '达标线：Cue 定位 ≤ ±15 ms · 连续 5 次踩 Deck A 第 1 拍起播至少 4 次落入 ±35 ms',
+      feedBack: passed
+        ? '发令枪设得极准，起播落点几乎零迟疑——两首歌的第一拍已经能同时砸响。'
+        : absCueErr > 15
+          ? cuePointErrorMs < 0
+            ? 'Cue 点停在了静音前导区，按下播放时会慢半拍才出声。'
+            : 'Cue 点压进了底鼓响起之后，切掉了最关键的瞬态冲击力。'
+          : meanAsync > 20
+            ? '听到第 1 拍响起后才按下 Play，物理反应总是慢了约半口气。'
+            : '手指偏急，经常在数到“4”刚过就抢按了 Play。',
+      feedForward:
+        absCueErr > 15
+          ? '暂停后用 -10ms / +10ms 微调键，盯住第一道锐利底鼓波峰的左边缘再按 Cue 锁定。'
+          : '默数“1-2-3-4-落！”，在第 4 拍把手指轻轻压在键面，卡在下一小节起点果断触发。',
+    },
+  };
+}
+
+/**
+ * DJ-2.2: Dual-Deck Tempo Matching (Period Correction)
+ * Criteria (SKILL_MAP DJ-2.2 [Agent 教学假设]):
+ * - Guided (blindMode=false): |bpmDelta| <= 0.1
+ * - Blind Transfer (blindMode=true): |bpmDelta| <= 0.3 AND elapsedSec <= 45 across all rounds
+ */
+export function evaluateTempoMatch(params: {
+  rounds: Array<{ targetBpm: number; achievedBpm: number; elapsedSec: number; signFlips?: number }>;
+  blindMode: boolean;
+  countedForMastery: boolean;
+}): EvaluationOutcome {
+  const rawDeltas = params.rounds.map((r) => Math.abs(r.achievedBpm - r.targetBpm));
+  const rawMaxDelta = rawDeltas.length > 0 ? Math.max(...rawDeltas) : 99;
+  const maxDelta = round1(rawMaxDelta);
+  const maxElapsed = params.rounds.length > 0 ? Math.max(...params.rounds.map((r) => r.elapsedSec)) : 999;
+  const totalFlips = params.rounds.reduce((acc, r) => acc + (r.signFlips ?? 0), 0);
+
+  const deltaLimit = params.blindMode ? 0.3 : 0.1;
+  const passed =
+    params.rounds.length > 0 &&
+    rawMaxDelta <= deltaLimit + 1e-6 &&
+    (!params.blindMode || maxElapsed <= 45);
+
+  const errors: ErrorCode[] = [];
+  if (totalFlips >= 4) errors.push('TEMPO_OSCILLATION');
+  if (params.blindMode && maxElapsed > 45) errors.push('TEMPO_TIMEOUT');
+  if (!passed && errors.length === 0) errors.push('WRONG_TEMPO_DIRECTION');
+
+  return {
+    passed,
+    metrics: {
+      bpmDelta: round1(maxDelta),
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: params.countedForMastery,
+      feedUp: params.blindMode
+        ? '盲测达标线：隐藏 BPM 下双轨误差 ≤ 0.3 BPM 且单轮耗时 ≤ 45 秒'
+        : '引导达标线：精确对速误差 ≤ 0.1 BPM',
+      feedBack: passed
+        ? '纯靠耳朵锁定两首歌的速度差，已经完全摆脱对 BPM 数字的依赖。'
+        : totalFlips >= 4
+          ? '推杆来回过冲拉扯太频繁，越调越难听出哪边更快。'
+          : maxElapsed > 45
+            ? '方向感对了但收敛稍慢，需要在 45 秒内果断逼近。'
+            : '速度还没完全追齐，两轨底鼓每过 4–8 拍仍会明显错开。',
+      feedForward:
+        '用「二分夹逼法」：先大胆往一个方向推一点，马蹄声变紧就继续、变散立刻折半反推，3–4 下就能锁死。',
+    },
+  };
+}
+
+/**
+ * DJ-2.3: Manual Phase Alignment & Beatmatching
+ * Criteria (SKILL_MAP DJ-2.3 [Agent 教学假设]):
+ * - timeToAlignSec <= 20 (first moment 10 consecutive 50ms samples stay within |Δphase| <= 25ms)
+ * - best continuous 16-beat window starting at/after alignment has phaseLockRatio >= 0.85
+ * - wrongWayNudgeCount <= 1
+ */
+export function evaluateBeatmatching(params: {
+  phaseSamples: Array<{ tSec: number; phaseErrorMs: number }>;
+  bpmA: number;
+  wrongWayNudgeCount: number;
+  countedForMastery: boolean;
+}): EvaluationOutcome {
+  const samples = params.phaseSamples;
+  const window16BeatSec = (16 * 60) / params.bpmA;
+
+  // First time 10 consecutive samples (~0.5s) stay within ±25ms
+  let alignIdx = -1;
+  let streak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    if (Math.abs(samples[i].phaseErrorMs) <= 25) {
+      streak++;
+      if (streak >= 10) {
+        alignIdx = i - 9;
+        break;
+      }
+    } else {
+      streak = 0;
+    }
+  }
+
+  const t0 = samples.length > 0 ? samples[0].tSec : 0;
+  const timeToAlignSec = alignIdx >= 0 ? round1(samples[alignIdx].tSec - t0) : 999;
+
+  // Best continuous 16-beat lock ratio starting at or after alignment
+  let bestLockRatio = 0;
+  if (alignIdx >= 0) {
+    for (let start = alignIdx; start < samples.length; start++) {
+      const endSec = samples[start].tSec + window16BeatSec;
+      const lastAvailableSec = samples[samples.length - 1].tSec;
+      if (endSec > lastAvailableSec + 0.15) break;
+
+      let totalInWin = 0;
+      let lockedInWin = 0;
+      for (let j = start; j < samples.length && samples[j].tSec <= endSec; j++) {
+        totalInWin++;
+        if (Math.abs(samples[j].phaseErrorMs) <= 25) lockedInWin++;
+      }
+      if (totalInWin > 0) {
+        const ratio = lockedInWin / totalInWin;
+        if (ratio > bestLockRatio) bestLockRatio = ratio;
+      }
+    }
+  }
+  const phaseLockRatio = round1(bestLockRatio * 100) / 100;
+
+  const errors: ErrorCode[] = [];
+  if (params.wrongWayNudgeCount > 1) errors.push('WRONG_NUDGE_DIRECTION');
+  if (timeToAlignSec > 20) errors.push('ALIGNMENT_TOO_SLOW');
+  if (phaseLockRatio < 0.85) errors.push('UNCORRECTED_TEMPO_DRIFT');
+
+  const passed =
+    timeToAlignSec <= 20 &&
+    phaseLockRatio >= 0.85 &&
+    params.wrongWayNudgeCount <= 1;
+
+  return {
+    passed,
+    metrics: {
+      timeToAlignSec: timeToAlignSec === 999 ? undefined : timeToAlignSec,
+      phaseLockRatio,
+      wrongWayNudgeCount: params.wrongWayNudgeCount,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: params.countedForMastery,
+      feedUp: '达标线：20 秒内消除马蹄声 · 连续 16 拍锁拍占比 ≥ 85%（±25 ms）· 推反方向 ≤ 1 次',
+      feedBack: passed
+        ? '两轨底鼓已经融成一整面厚实鼓面，手动相位微调与持续锁拍非常稳定。'
+        : params.wrongWayNudgeCount > 1
+          ? '多次往反方向轻推，把原本快贴上的拍子又拉散了。'
+          : timeToAlignSec > 20
+            ? '进入锁拍偏慢，需要更果断地用试探轻推确认快慢方向。'
+            : '刚对齐没几拍又朝固定方向滑走——这说明底层 BPM 速度还有细微差距。',
+      feedForward:
+        phaseLockRatio < 0.85
+          ? '不要光靠 Pitch Bend 硬拽：对齐后若总往同一侧跑，立刻轻推 0.2%–0.5% Tempo 推杆根治漂移。'
+          : '用「0.2 秒试探法」：轻按一下 [+] 加速，若马蹄声变紧就继续追，变散立刻换 [-]。',
+    },
+  };
+}
+
+/**
+ * DJ-2.4: Channel Fader / Crossfader Smooth Loudness Handoff
+ * Criteria (SKILL_MAP DJ-2.4 [Agent 教学假设]):
+ * - handoffComplete: finalGainA <= 0.05 && finalGainB >= 0.85
+ * - clipCount === 0 (Peak < -0.3 dBFS)
+ * - maxRmsDeviationDb <= 3.0 relative to baselineRmsDb
+ * - smooth: transitionDurationSec >= 2.0 && maxSingleStepJump <= 0.65
+ */
+export function evaluateFaderTransition(params: {
+  finalGainA: number;
+  finalGainB: number;
+  clipCount: number;
+  maxRmsDeviationDb: number;
+  transitionDurationSec: number;
+  maxSingleStepJump: number;
+  hasEnergyDip: boolean;
+  hasCenterSpike: boolean;
+  countedForMastery: boolean;
+}): EvaluationOutcome {
+  const handoffComplete = params.finalGainA <= 0.05 && params.finalGainB >= 0.85;
+  const smooth = params.transitionDurationSec >= 2.0 && params.maxSingleStepJump <= 0.65;
+
+  const errors: ErrorCode[] = [];
+  if (params.clipCount > 0 || params.hasCenterSpike) errors.push('CENTER_LOUDNESS_SPIKE');
+  if (params.hasEnergyDip) errors.push('ENERGY_DIP_VALLEY');
+  if (!smooth) errors.push('ABRUPT_FADER_CUT');
+  if (!handoffComplete) errors.push('INCOMPLETE_HANDOFF');
+
+  const passed =
+    handoffComplete &&
+    params.clipCount === 0 &&
+    params.maxRmsDeviationDb <= 3.0 &&
+    smooth;
+
+  return {
+    passed,
+    metrics: {
+      clipCount: params.clipCount,
+      maxRmsDeviationDb: round1(params.maxRmsDeviationDb),
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: params.countedForMastery,
+      feedUp: '达标线：完整 A→B 交接 · 0 次削波 · 响度波动 ≤ ±3.0 dB · 平滑推拉无骤切',
+      feedBack: passed
+        ? '响度弧线平稳丝滑，没有中点爆音也没有突然塌陷，听众只会自然沉浸进下一首歌。'
+        : params.clipCount > 0 || params.hasCenterSpike
+          ? '双推子同时推太满，中点能量暴涨甚至顶红削波。'
+          : params.hasEnergyDip
+            ? '先把旧歌拉得太低才推新歌，中间出现了明显“音量塌陷谷”。'
+            : !smooth
+              ? '切换动作太急，听起来像生硬硬切而非平滑交接。'
+              : '还没完成完整交接（需把旧轨 A 彻底归零，并把新轨 B 推足）。',
+      feedForward: '记住“进一退一”黄金节奏：每推高 B 轨两成，同步轻拉回 A 轨两成，保持电平表稳稳落在绿黄区。',
+    },
+  };
+}
+
+/**
+ * DJ-2.5: First Full Two-Track Mix Capstone (Level 2 Exam)
+ * Criteria (SKILL_MAP DJ-2.5 [Agent 教学假设]):
+ * - bpmDelta <= 0.3
+ * - phraseBarOffset === 0
+ * - |calibratedLaunchErrorMs| <= 40
+ * - phaseLockRatio >= 0.85 during dual-deck blend (>= 16 beats)
+ * - clipCount === 0
+ * - maxRmsDeviationDb <= 3.0
+ * - handoffComplete === true
+ */
+export function evaluateFirstFullMix(params: {
+  bpmDelta: number;
+  phraseBarOffset: number;
+  calibratedLaunchErrorMs: number;
+  phaseLockRatio: number;
+  blendBeatsCount: number;
+  clipCount: number;
+  maxRmsDeviationDb: number;
+  handoffComplete: boolean;
+  countedForMastery: boolean;
+}): EvaluationOutcome {
+  const errors: ErrorCode[] = [];
+  let targetSkillId: SkillId | undefined;
+  let routeLabel = '';
+
+  if (Math.abs(params.calibratedLaunchErrorMs) > 40) {
+    errors.push('LATE_LAUNCH_REACTION');
+    targetSkillId = 'DJ-2.1';
+    routeLabel = '回到 DJ-2.1 练起播落点';
+  }
+  if (params.phraseBarOffset !== 0) {
+    errors.push('PHRASE_BAR_MISMATCH');
+    if (!targetSkillId) {
+      targetSkillId = 'DJ-1.4';
+      routeLabel = '回到 DJ-1.4 巩固乐句边界';
+    }
+  }
+  if (params.bpmDelta > 0.3) {
+    errors.push('WRONG_TEMPO_DIRECTION');
+    if (!targetSkillId) {
+      targetSkillId = 'DJ-2.2';
+      routeLabel = '回到 DJ-2.2 精调对速';
+    }
+  }
+  if (params.phaseLockRatio < 0.85 || params.blendBeatsCount < 16) {
+    errors.push('UNCORRECTED_TEMPO_DRIFT');
+    if (!targetSkillId) {
+      targetSkillId = 'DJ-2.3';
+      routeLabel = '回到 DJ-2.3 强化持续锁拍';
+    }
+  }
+  if (params.clipCount > 0 || params.maxRmsDeviationDb > 3.0 || !params.handoffComplete) {
+    errors.push(params.clipCount > 0 ? 'CENTER_LOUDNESS_SPIKE' : 'INCOMPLETE_HANDOFF');
+    if (!targetSkillId) {
+      targetSkillId = 'DJ-2.4';
+      routeLabel = '回到 DJ-2.4 优化推子交接';
+    }
+  }
+
+  const passed =
+    params.bpmDelta <= 0.3 &&
+    params.phraseBarOffset === 0 &&
+    Math.abs(params.calibratedLaunchErrorMs) <= 40 &&
+    params.blendBeatsCount >= 16 &&
+    params.phaseLockRatio >= 0.85 &&
+    params.clipCount === 0 &&
+    params.maxRmsDeviationDb <= 3.0 &&
+    params.handoffComplete;
+
+  return {
+    passed,
+    metrics: {
+      bpmDelta: round1(params.bpmDelta),
+      phraseBarOffset: params.phraseBarOffset,
+      meanAsynchronyMs: round1(params.calibratedLaunchErrorMs),
+      phaseLockRatio: round1(params.phaseLockRatio * 100) / 100,
+      clipCount: params.clipCount,
+      maxRmsDeviationDb: round1(params.maxRmsDeviationDb),
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: params.countedForMastery,
+      feedUp: '终考线：BPM差≤0.3 · 乐句对齐=0小节 · 起播≤±40ms · ≥16拍叠加锁拍≥85% · 0削波 · 完整交接',
+      feedBack: passed
+        ? '恭喜完成你人生中第一次零 Sync、零辅助线的真实双曲无缝混音！你已经具备了最核心的 DJ 控场闭环能力。'
+        : errors.includes('LATE_LAUNCH_REACTION')
+          ? '新歌起播瞬间略偏离第 1 拍，一进场就带出轻微错拍双影。'
+          : errors.includes('PHRASE_BAR_MISMATCH')
+            ? '没有踩在目标乐句第 1 小节起点进场，导致两首曲子的段落换挡错位。'
+            : errors.includes('WRONG_TEMPO_DIRECTION')
+              ? '底层速度还没调齐，叠加时两首歌逐渐越跑越散。'
+              : errors.includes('UNCORRECTED_TEMPO_DRIFT')
+                ? params.blendBeatsCount < 16
+                  ? '双轨同时可听的叠加时间不足 16 拍（4 小节），还没来得及展示稳定锁拍。'
+                  : '叠加期间相位锁拍不够稳，出现短暂跑拍马蹄声。'
+                : '推子交接过程出现响度失衡、削波或未完全拉下旧轨。',
+      feedForward: passed
+        ? '记入档案并排入 3 天后复测！接下来可以去午休体验 16-Step 鼓机（MP-1.1），或准备迈向 Phase 04 完整控制器（EQ/Filter/耳机监听）。'
+        : `不必从头盲刷，点击下方定向补训短板：${routeLabel}，修完再回来一口气拿下终考。`,
+      correctiveAction:
+        !passed && targetSkillId
+          ? {
+              id: 'jump_skill',
+              label: routeLabel,
+              description: '按根因精准跳回对应子技能补训',
+              targetSkillId,
+            }
+          : undefined,
+    },
+  };
+}
+
+function scorePatternMatch(user: SequencerPattern, ref: SequencerPattern): number {
+  let activeTotal = 0;
+  let score = 0;
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 16; c++) {
+      const u = (user[r]?.[c] ?? 0) > 0;
+      const t = (ref[r]?.[c] ?? 0) > 0;
+      if (t) {
+        activeTotal++;
+        if (u) score += 1;
+      } else if (u) {
+        score -= 0.5;
+      }
+    }
+  }
+  return activeTotal > 0 ? Math.max(0, Math.min(1, score / activeTotal)) : 0;
+}
+
+/**
+ * MP-1.1: 16-Step Drum Machine & Genre Groove Programming (B-tier Bluetooth-Safe)
+ * Criteria (SKILL_MAP MP-1.1 [Agent 教学假设]):
+ * - Mean ear-to-grid reconstruction accuracy across challenges >= 0.90
+ * - Valid user-authored Techno 4/4 groove (kicks on 0,4,8,12; hats active; >=2 velocity levels)
+ * - Valid user-authored DnB 2-Step groove (kick on 0 + syncopated kick on 8..11, NO kick on 4/12,
+ *   backbeat snares on 4 & 12, >=1 ghost snare vel===1, active hats)
+ */
+export function evaluateStepSequencer(params: {
+  challenges: SequencerChallenge[];
+  reconstructions: SequencerPattern[];
+  technoGroove: SequencerPattern;
+  dnbGroove: SequencerPattern;
+}): EvaluationOutcome {
+  const scores = params.challenges.map((ch, idx) =>
+    scorePatternMatch(params.reconstructions[idx] ?? [], ch.reference)
+  );
+  const accuracy = scores.length > 0 ? round1(mean(scores) * 100) / 100 : 0;
+
+  // Validate Techno 4/4 groove
+  const tKick = params.technoGroove[0] ?? [];
+  const tHats = [...(params.technoGroove[2] ?? []), ...(params.technoGroove[3] ?? [])];
+  const tVels = new Set(params.technoGroove.flat().filter((v) => v > 0));
+  const technoOk =
+    tKick[0] > 0 &&
+    tKick[4] > 0 &&
+    tKick[8] > 0 &&
+    tKick[12] > 0 &&
+    tHats.some((v) => v > 0) &&
+    tVels.size >= 2;
+
+  // Validate DnB 2-Step groove
+  const dKick = params.dnbGroove[0] ?? [];
+  const dSnare = params.dnbGroove[1] ?? [];
+  const dHats = [...(params.dnbGroove[2] ?? []), ...(params.dnbGroove[3] ?? [])];
+  const hasSyncKick = [8, 9, 10, 11].some((step) => dKick[step] > 0);
+  const dnbFourOnFloor = dKick[4] > 0 && dKick[12] > 0;
+  const hasGhostSnare = dSnare.some((v) => v === 1);
+  const dnbOk =
+    dKick[0] > 0 &&
+    hasSyncKick &&
+    !dnbFourOnFloor &&
+    dSnare[4] > 0 &&
+    dSnare[12] > 0 &&
+    hasGhostSnare &&
+    dHats.some((v) => v > 0);
+
+  const grooveValid = technoOk && dnbOk;
+  const errors: ErrorCode[] = [];
+  if (accuracy < 0.9) errors.push('SEQ_PATTERN_MISMATCH');
+  if (dnbFourOnFloor) errors.push('DNB_FOUR_ON_FLOOR_ERROR');
+  if (!technoOk || (!dnbOk && !dnbFourOnFloor)) errors.push('MISSING_GHOST_OR_VELOCITY');
+
+  const passed = accuracy >= 0.9 && grooveValid;
+
+  return {
+    passed,
+    metrics: {
+      accuracy,
+      grooveValid,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: true,
+      feedUp: '达标线：听辨还原 ≥ 90% · 独立编出含力度层次的 4/4 Techno 与含 Ghost Snare 的 2-Step DnB',
+      feedBack: passed
+        ? '你已经亲手拆解并重建了 Techno 与 DnB 最核心的鼓组骨架——回头再去听和混音这两种风格会通透很多！'
+        : dnbFourOnFloor
+          ? 'DnB 2-Step 里底鼓铺成了四拍踩满（4/4），少了经典碎拍的“切分跳跃感”。'
+          : !hasGhostSnare
+            ? 'DnB 鼓组缺少幽灵轻军鼓（Ghost Snare，轻敲力度 1），少了滚动摇摆感。'
+            : accuracy < 0.9
+              ? '听辨还原格子还有几处错位，先单独循环听底鼓落点再补军鼓和高频踩镲。'
+              : 'Techno 需在 1/5/9/13 格放底鼓并至少使用 2 种不同力度层次。',
+      feedForward: passed
+        ? '已完成制作分支首课 MP-1.1！继续自由玩鼓机尝试 Swing 律动，或回到 DJ 主线推进 Level 2。'
+        : '点击鼓组格子可循环切换「关 → 轻(Ghost) → 标准 → 重音」，试着把 DnB 第二下底鼓挪到第 11 格感受律动变化。',
+    },
   };
 }
 

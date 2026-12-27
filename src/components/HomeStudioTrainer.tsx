@@ -28,8 +28,11 @@ interface HomeStudioTrainerProps {
   calibration: CalibrationRecord | null;
   bluetoothWarmupMode: boolean;
   stopTrainerRef: React.MutableRefObject<(() => void) | null>;
+  initialSkill?: 'DJ-1.1' | 'DJ-1.2';
+  hideWarmupBar?: boolean;
   onRecordAttempt: (attempt: AttemptRecord) => Promise<void>;
   onOpenCalibration: () => void;
+  onNavigateSkill?: (skillId: import('../types').SkillId) => void;
 }
 
 type StageTab = 'brief' | 'practice' | 'corrective' | 'transfer';
@@ -41,10 +44,13 @@ export function HomeStudioTrainer({
   calibration,
   bluetoothWarmupMode,
   stopTrainerRef,
+  initialSkill = 'DJ-1.1',
+  hideWarmupBar = false,
   onRecordAttempt,
   onOpenCalibration,
+  onNavigateSkill,
 }: HomeStudioTrainerProps) {
-  const [activeSkill, setActiveSkill] = useState<'DJ-1.1' | 'DJ-1.2'>('DJ-1.1');
+  const [activeSkill, setActiveSkill] = useState<'DJ-1.1' | 'DJ-1.2'>(initialSkill);
   const [stage, setStage] = useState<StageTab>('brief');
   const [practiceScaffold, setPracticeScaffold] = useState<'L3_full' | 'L2_partial'>('L3_full');
   const [ensembleAudioOn, setEnsembleAudioOn] = useState(true);
@@ -461,6 +467,7 @@ export function HomeStudioTrainer({
       )}
 
       {/* Pre-Session Rhythm Warm-Up Ritual (FB-002, ~35s: 9 bars pulse + 9 bars drop) */}
+      {!hideWarmupBar && (
       <section className="warmup-bar" aria-label="课前快速节奏热身">
         <div className="warmup-bar-top">
           <div>
@@ -551,6 +558,7 @@ export function HomeStudioTrainer({
           </div>
         )}
       </section>
+      )}
 
       {/* Skill Selector Tabs */}
       <div className="skill-tabs" role="tablist" aria-label="选择居家主线关卡">
@@ -1047,6 +1055,25 @@ export function HomeStudioTrainer({
                       >
                         进入第二关：DJ-1.2 踩第 1 拍放 Drop →
                       </button>
+                    )}
+
+                    {lastOutcome.passed && stage === 'transfer' && activeSkill === 'DJ-1.2' && onNavigateSkill && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-emerald"
+                          onClick={() => onNavigateSkill('DJ-1.3')}
+                        >
+                          下一关：DJ-1.3 BPM 听辨 →
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => onNavigateSkill('DJ-2.1')}
+                        >
+                          直上 Level 2：DJ-2.1 双轨混音台 →
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

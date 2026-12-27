@@ -5,6 +5,7 @@ import type { AudioOutputType, CalibrationRecord } from '../types';
 
 interface CalibrationPanelProps {
   latestCalibration: CalibrationRecord | null;
+  stopSignalRef?: React.MutableRefObject<(() => void) | null>;
   onCalibrationComplete: (record: CalibrationRecord) => void;
   onSwitchToLunch: () => void;
   onProceedToPractice: (allowBluetoothWarmup: boolean) => void;
@@ -19,6 +20,7 @@ const OUTPUT_OPTIONS: Array<{ type: AudioOutputType; title: string; note: string
 
 export function CalibrationPanel({
   latestCalibration,
+  stopSignalRef,
   onCalibrationComplete,
   onSwitchToLunch,
   onProceedToPractice,
@@ -42,8 +44,12 @@ export function CalibrationPanel({
   }, []);
 
   useEffect(() => {
-    return () => synthEngine.stopAll();
-  }, []);
+    if (stopSignalRef) stopSignalRef.current = stopCalibration;
+    return () => {
+      if (stopSignalRef) stopSignalRef.current = null;
+      synthEngine.stopAll();
+    };
+  }, [stopCalibration, stopSignalRef]);
 
   const handleTap = useCallback(
     (eventTimeStamp?: number) => {
@@ -107,15 +113,26 @@ export function CalibrationPanel({
             <span className="mono">（全程不请求麦克风权限，保护 Beats 立体声音质）</span>
           </p>
         </div>
-        {latestCalibration && !running && (
-          <button
-            id="btn-skip-cached-cal"
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => onProceedToPractice(!latestCalibration.isTimingQualified)}
-          >
-            沿用上次校准（{latestCalibration.measuredOffsetMs} ms）直接开练 →
-          </button>
+        {!running && (
+          latestCalibration ? (
+            <button
+              id="btn-skip-cached-cal"
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => onProceedToPractice(!latestCalibration.isTimingQualified)}
+            >
+              沿用上次校准（{latestCalibration.measuredOffsetMs} ms）直接开练 →
+            </button>
+          ) : (
+            <button
+              id="btn-skip-uncalibrated-warmup"
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => onProceedToPractice(true)}
+            >
+              先跳过校准试玩（热身模式 · 不计正式档案） →
+            </button>
+          )
         )}
       </div>
 

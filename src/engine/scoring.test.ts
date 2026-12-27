@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { BPM_COMPARE_BANK } from '../data/curriculumBank';
-import type { AttemptRecord, SkillProfile } from '../types';
+import { synthesizeTrackPcm } from '../audio/dualDeckEngine';
+import { BPM_COMPARE_BANK, DUAL_DECK_TRACKS } from '../data/curriculumBank';
+import type { AttemptRecord, SectionClassifyQuestion, SequencerChallenge, SequencerPattern, SkillProfile, StemDetectQuestion, FreqClashQuestion } from '../types';
 import {
   analyzeTimingTrajectory,
   computeNextReviewState,
   computeStablePassCount,
+  evaluateBeatmatching,
   evaluateBpmCompare,
   evaluateCalibration,
+  evaluateCueAndLaunch,
   evaluateDownbeatDrop,
+  evaluateFaderTransition,
+  evaluateFirstFullMix,
+  evaluateFrequencyBands,
+  evaluatePhrasingStructure,
   evaluateSteadyPulse,
+  evaluateStepSequencer,
+  evaluateTempoMatch,
+  getDueReviewSkills,
   judgeLiveTap,
 } from './scoring';
 
@@ -362,3 +372,358 @@ describe('computeStablePassCount (1/3 -> 3/3 Automaticity)', () => {
   });
 });
 
+describe('getDueReviewSkills (Dual-Track Due Banner Selector)', () => {
+  it('caps at 2 items sorted by reviewPriority and restricts lunch mode to B-tier only', () => {
+    const base: SkillProfile = {
+      skillId: 'DJ-1.1',
+      name: 's',
+      tier: 'A_low_latency',
+      status: 'mastered',
+      currentScaffold: 'L0_blind',
+      reviewStage: 1,
+      reviewPriority: 40,
+      nextReviewAt: '2026-12-26T00:00:00.000Z',
+      dominantErrorCodes: [],
+      attemptIds: [],
+    };
+    const skills: SkillProfile[] = [
+      { ...base, skillId: 'DJ-1.1', reviewPriority: 60 },
+      { ...base, skillId: 'DJ-1.2', reviewPriority: 95, status: 'review_due' },
+      { ...base, skillId: 'DJ-1.3', tier: 'B_bluetooth_safe', reviewPriority: 50 },
+      { ...base, skillId: 'DJ-1.4', tier: 'B_bluetooth_safe', reviewPriority: 80, nextReviewAt: '2027-02-01T00:00:00.000Z' },
+    ];
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    expect(getDueReviewSkills(skills, 'home_focused', now).map((s) => s.skillId)).toEqual(['DJ-1.2', 'DJ-1.1']);
+    expect(getDueReviewSkills(skills, 'lunch_quick', now).map((s) => s.skillId)).toEqual(['DJ-1.3']);
+  });
+});
+
+describe('Phase 03 Evaluators (DJ-1.4, DJ-1.5, DJ-2.1~2.5, MP-1.1)', () => {
+  it('DJ-1.4: passes >=85% section & phrase boundaries, flags FAKEOUT_MISSED & spam', () => {
+    const qs: SectionClassifyQuestion[] = [
+      { id: 'q1', style: 'techno', bpm: 134, section: 'intro', prompt: '', explanation: '' },
+      { id: 'q2', style: 'techno', bpm: 134, section: 'breakdown', prompt: '', explanation: '' },
+      { id: 'q3', style: 'techno', bpm: 134, section: 'buildup', fakeout: true, prompt: '', explanation: '' },
+      { id: 'q4', style: 'techno', bpm: 134, section: 'drop', prompt: '', explanation: '' },
+      { id: 'q5', style: 'dnb_2step', bpm: 172, section: 'outro', prompt: '', explanation: '' },
+      { id: 'q6', style: 'dnb_2step', bpm: 172, section: 'drop', prompt: '', explanation: '' },
+      { id: 'q7', style: 'techno', bpm: 134, section: 'intro', prompt: '', explanation: '' },
+    ];
+    const boundaries = [8, 16, 24, 32, 40, 48, 56];
+    const pass = evaluatePhrasingStructure({
+      sectionQuestions: qs,
+      sectionAnswers: qs.map((q) => ({ questionId: q.id, choice: q.section })),
+      phraseMarkAudioTimes: boundaries.map((b) => b + 0.2),
+      boundaryAudioTimes: boundaries,
+      beatDurationSec: 0.44,
+    });
+    expect(pass.passed).toBe(true);
+
+    const spam = evaluatePhrasingStructure({
+      sectionQuestions: qs,
+      sectionAnswers: qs.map((q) => ({ questionId: q.id, choice: q.id === 'q3' ? 'breakdown' : q.section })),
+      phraseMarkAudioTimes: Array.from({ length: 15 }, (_, i) => i * 4),
+      boundaryAudioTimes: boundaries,
+      beatDurationSec: 0.44,
+    });
+    expect(spam.passed).toBe(false);
+    expect(spam.detectedErrorCodes).toContain('FAKEOUT_MISSED');
+    expect(spam.detectedErrorCodes).toContain('PHRASE_DRIFT_LOST');
+  });
+
+  it('DJ-1.5: detects KICK_BASS_CONFUSION and LOW_CLASH_DEAFNESS accurately', () => {
+    const stemQs: StemDetectQuestion[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `s${i}`,
+      style: 'techno',
+      bpm: 134,
+      action: 'mute',
+      targetBand: i === 0 ? 'kick' : 'high',
+      prompt: '',
+      explanation: '',
+    }));
+    const clashQs: FreqClashQuestion[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `c${i}`,
+      style: 'techno',
+      bpm: 134,
+      clashType: i === 0 ? 'low_clash' : 'clean_blend',
+      prompt: '',
+      explanation: '',
+    }));
+    const ok = evaluateFrequencyBands({
+      stemQuestions: stemQs,
+      stemAnswers: stemQs.map((q) => ({ questionId: q.id, choice: q.targetBand })),
+      clashQuestions: clashQs,
+      clashAnswers: clashQs.map((q) => ({ questionId: q.id, choice: q.clashType })),
+    });
+    expect(ok.passed).toBe(true);
+
+    const bad = evaluateFrequencyBands({
+      stemQuestions: stemQs,
+      stemAnswers: stemQs.map((q, i) => ({ questionId: q.id, choice: i <= 1 ? (i === 0 ? 'bass' : 'mid') : q.targetBand })),
+      clashQuestions: clashQs,
+      clashAnswers: clashQs.map((q, i) => ({ questionId: q.id, choice: i <= 1 ? (i === 0 ? 'clean_blend' : 'mid_clash') : q.clashType })),
+    });
+    expect(bad.passed).toBe(false);
+    expect(bad.detectedErrorCodes).toContain('KICK_BASS_CONFUSION');
+    expect(bad.detectedErrorCodes).toContain('LOW_CLASH_DEAFNESS');
+  });
+
+  it('DJ-2.1: validates ±15ms Cue precision and >=4/5 launches within ±35ms after offset subtraction', () => {
+    const ok = evaluateCueAndLaunch({
+      cuePointSec: 0.508,
+      trueFirstBeatSec: 0.5,
+      launchAudioErrorsMs: [12, 22, -10, 5, 42], // calibratedOffset=10 -> [2,12,-20,-5,32] all <=35!
+      calibratedOffsetMs: 10,
+      countedForMastery: true,
+    });
+    expect(ok.passed).toBe(true);
+
+    const cueBad = evaluateCueAndLaunch({
+      cuePointSec: 0.45,
+      trueFirstBeatSec: 0.5,
+      launchAudioErrorsMs: [0, 0, 0, 0, 0],
+      calibratedOffsetMs: 0,
+      countedForMastery: true,
+    });
+    expect(cueBad.passed).toBe(false);
+    expect(cueBad.detectedErrorCodes).toContain('CUE_ON_SILENCE');
+  });
+
+  it('DJ-2.2: enforces <=0.1 guided and <=0.3 + <=45s blind', () => {
+    expect(
+      evaluateTempoMatch({
+        rounds: [{ targetBpm: 132, achievedBpm: 132.08, elapsedSec: 30 }],
+        blindMode: false,
+        countedForMastery: true,
+      }).passed
+    ).toBe(true);
+
+    const slow = evaluateTempoMatch({
+      rounds: [
+        { targetBpm: 132, achievedBpm: 132.2, elapsedSec: 25 },
+        { targetBpm: 136, achievedBpm: 135.8, elapsedSec: 52, signFlips: 5 },
+      ],
+      blindMode: true,
+      countedForMastery: true,
+    });
+    expect(slow.passed).toBe(false);
+    expect(slow.detectedErrorCodes).toContain('TEMPO_TIMEOUT');
+    expect(slow.detectedErrorCodes).toContain('TEMPO_OSCILLATION');
+  });
+
+  it('DJ-2.3: enforces <=20s alignment, >=85% 16-beat lock ratio, and <=1 wrong-way nudge', () => {
+    const samples = Array.from({ length: 240 }, (_, i) => ({
+      tSec: i * 0.05,
+      phaseErrorMs: i < 40 ? 60 : 12, // aligns at t=2.0s, holds 10s locked (>16 beats @ 132bpm)
+    }));
+    expect(
+      evaluateBeatmatching({ phaseSamples: samples, bpmA: 132, wrongWayNudgeCount: 1, countedForMastery: true }).passed
+    ).toBe(true);
+
+    expect(
+      evaluateBeatmatching({ phaseSamples: samples, bpmA: 132, wrongWayNudgeCount: 2, countedForMastery: true }).passed
+    ).toBe(false);
+  });
+
+  it('DJ-2.4: enforces smooth handoff, 0 clips, and <=3dB RMS deviation', () => {
+    expect(
+      evaluateFaderTransition({
+        finalGainA: 0,
+        finalGainB: 1,
+        clipCount: 0,
+        maxRmsDeviationDb: 2.1,
+        transitionDurationSec: 8,
+        maxSingleStepJump: 0.15,
+        hasEnergyDip: false,
+        hasCenterSpike: false,
+        countedForMastery: true,
+      }).passed
+    ).toBe(true);
+
+    const clipped = evaluateFaderTransition({
+      finalGainA: 0.2,
+      finalGainB: 1,
+      clipCount: 2,
+      maxRmsDeviationDb: 4.5,
+      transitionDurationSec: 1.1,
+      maxSingleStepJump: 0.8,
+      hasEnergyDip: false,
+      hasCenterSpike: true,
+      countedForMastery: true,
+    });
+    expect(clipped.passed).toBe(false);
+    expect(clipped.detectedErrorCodes).toContain('CENTER_LOUDNESS_SPIKE');
+    expect(clipped.detectedErrorCodes).toContain('ABRUPT_FADER_CUT');
+    expect(clipped.detectedErrorCodes).toContain('INCOMPLETE_HANDOFF');
+  });
+
+  it('DJ-2.5: routes failed sub-metrics precisely to corrective skillId', () => {
+    const ok = evaluateFirstFullMix({
+      bpmDelta: 0.2,
+      phraseBarOffset: 0,
+      calibratedLaunchErrorMs: 18,
+      phaseLockRatio: 0.92,
+      blendBeatsCount: 20,
+      clipCount: 0,
+      maxRmsDeviationDb: 2.0,
+      handoffComplete: true,
+      countedForMastery: true,
+    });
+    expect(ok.passed).toBe(true);
+
+    const phraseFail = evaluateFirstFullMix({
+      bpmDelta: 0.1,
+      phraseBarOffset: 2,
+      calibratedLaunchErrorMs: 10,
+      phaseLockRatio: 0.95,
+      blendBeatsCount: 24,
+      clipCount: 0,
+      maxRmsDeviationDb: 1.5,
+      handoffComplete: true,
+      countedForMastery: true,
+    });
+    expect(phraseFail.passed).toBe(false);
+    expect(phraseFail.feedback.correctiveAction?.targetSkillId).toBe('DJ-1.4');
+  });
+
+  it('MP-1.1: validates Techno 4/4 velocity layers and DnB 2-Step ghost snare', () => {
+    const techno: SequencerPattern = [
+      [3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0],
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+      [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1],
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0],
+    ];
+    const dnb: SequencerPattern = [
+      [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 3, 0, 0, 1, 0, 1, 0, 0, 3, 0, 0, 1],
+      [2, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0],
+      [0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0],
+    ];
+    const ch: SequencerChallenge[] = [
+      { id: 'seq-1', title: 'Techno', style: 'techno', bpm: 134, swingPct: 0, prompt: '', reference: techno, explanation: '' },
+      { id: 'seq-2', title: 'DnB', style: 'dnb_2step', bpm: 172, swingPct: 0, prompt: '', reference: dnb, explanation: '' },
+    ];
+    expect(
+      evaluateStepSequencer({ challenges: ch, reconstructions: [techno, dnb], technoGroove: techno, dnbGroove: dnb }).passed
+    ).toBe(true);
+
+    const badDnb: SequencerPattern = [
+      [3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0], // 4-on-floor kicks on 4 & 12!
+      [0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0], // missing ghost snare
+      dnb[2],
+      dnb[3],
+    ];
+    const fail = evaluateStepSequencer({ challenges: ch, reconstructions: [techno, dnb], technoGroove: techno, dnbGroove: badDnb });
+    expect(fail.passed).toBe(false);
+    expect(fail.detectedErrorCodes).toContain('DNB_FOUR_ON_FLOOR_ERROR');
+  });
+
+  it('DJ-2.1: flags CUE_LATE_TRANSIENT and LATE_LAUNCH_REACTION when cue and launch are both late', () => {
+    const res = evaluateCueAndLaunch({
+      cuePointSec: 0.525,
+      trueFirstBeatSec: 0.5,
+      launchAudioErrorsMs: [45, 50, 42, 48, 38],
+      calibratedOffsetMs: 0,
+      countedForMastery: true,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.detectedErrorCodes).toContain('CUE_LATE_TRANSIENT');
+    expect(res.detectedErrorCodes).toContain('LATE_LAUNCH_REACTION');
+  });
+
+  it('DJ-2.3: flags ALIGNMENT_TOO_SLOW and UNCORRECTED_TEMPO_DRIFT when beats never stabilize', () => {
+    const samples = Array.from({ length: 240 }, (_, i) => ({
+      tSec: i * 0.05,
+      phaseErrorMs: i % 2 === 0 ? 55 : -55,
+    }));
+    const res = evaluateBeatmatching({ phaseSamples: samples, bpmA: 132, wrongWayNudgeCount: 0, countedForMastery: true });
+    expect(res.passed).toBe(false);
+    expect(res.detectedErrorCodes).toContain('ALIGNMENT_TOO_SLOW');
+    expect(res.detectedErrorCodes).toContain('UNCORRECTED_TEMPO_DRIFT');
+  });
+
+  it('DJ-2.4: flags ENERGY_DIP_VALLEY when volume drops mid-handoff', () => {
+    const res = evaluateFaderTransition({
+      finalGainA: 0,
+      finalGainB: 1,
+      clipCount: 0,
+      maxRmsDeviationDb: 4.1,
+      transitionDurationSec: 6,
+      maxSingleStepJump: 0.2,
+      hasEnergyDip: true,
+      hasCenterSpike: false,
+      countedForMastery: true,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.detectedErrorCodes).toContain('ENERGY_DIP_VALLEY');
+  });
+
+  it('DJ-2.5: routes launch error to DJ-2.1 and clipping/handoff error to DJ-2.4', () => {
+    const launchFail = evaluateFirstFullMix({
+      bpmDelta: 0.1,
+      phraseBarOffset: 0,
+      calibratedLaunchErrorMs: 65,
+      phaseLockRatio: 0.95,
+      blendBeatsCount: 24,
+      clipCount: 0,
+      maxRmsDeviationDb: 1.5,
+      handoffComplete: true,
+      countedForMastery: true,
+    });
+    expect(launchFail.feedback.correctiveAction?.targetSkillId).toBe('DJ-2.1');
+
+    const clipFail = evaluateFirstFullMix({
+      bpmDelta: 0.1,
+      phraseBarOffset: 0,
+      calibratedLaunchErrorMs: 12,
+      phaseLockRatio: 0.95,
+      blendBeatsCount: 24,
+      clipCount: 1,
+      maxRmsDeviationDb: 1.5,
+      handoffComplete: true,
+      countedForMastery: true,
+    });
+    expect(clipFail.feedback.correctiveAction?.targetSkillId).toBe('DJ-2.4');
+  });
+});
+
+describe('synthesizeTrackPcm (Pure Deterministic 40-Bar Dual-Deck Synth)', () => {
+  it('renders techno and dnb_2step in <500ms with exact 1.000s silence, no NaN/Inf, and 0.82 peak', () => {
+    const sr = 44100;
+    for (const id of ['deck-pulse-124', 'deck-dnb-170'] as const) {
+      const t0 = performance.now();
+      const pcm = synthesizeTrackPcm(DUAL_DECK_TRACKS[id], sr);
+      const elapsedMs = performance.now() - t0;
+
+      expect(elapsedMs).toBeLessThan(500);
+      expect(pcm.length).toBeGreaterThan(sr * 50);
+
+      let maxAbs = 0;
+      let badCount = 0;
+      for (let i = 0; i < pcm.length; i++) {
+        const v = pcm[i];
+        if (!Number.isFinite(v)) badCount++;
+        const a = Math.abs(v);
+        if (a > maxAbs) maxAbs = a;
+      }
+      expect(badCount).toBe(0);
+      expect(Math.abs(maxAbs - 0.82)).toBeLessThanOrEqual(0.002);
+
+      // Strictly 0 across [0, 44050)
+      let leadingMax = 0;
+      for (let i = 0; i < 44050; i++) {
+        const a = Math.abs(pcm[i]);
+        if (a > leadingMax) leadingMax = a;
+      }
+      expect(leadingMax).toBe(0);
+
+      // First beat transient energy > 0.2 right at [44100, 44600)
+      let beatPeak = 0;
+      for (let i = 44100; i < 44600; i++) {
+        const a = Math.abs(pcm[i]);
+        if (a > beatPeak) beatPeak = a;
+      }
+      expect(beatPeak).toBeGreaterThan(0.2);
+    }
+  });
+});

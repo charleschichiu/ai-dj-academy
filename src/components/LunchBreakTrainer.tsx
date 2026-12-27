@@ -1,12 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { synthEngine } from '../audio/synthEngine';
 import { BPM_COMPARE_BANK, EAR_JUDGE_BANK } from '../data/curriculumBank';
 import { evaluateBpmCompare, type EvaluationOutcome } from '../engine/scoring';
-import type { AttemptRecord, RawTelemetryEvent, SkillProfile } from '../types';
+import { arePrerequisitesMastered } from '../storage/db';
+import type { AttemptRecord, RawTelemetryEvent, SessionContext, SkillId, SkillProfile } from '../types';
+import { Level1AudioLab } from './Level1AudioLab';
+import { StepSequencerTrainer } from './StepSequencerTrainer';
+
+export type LunchSubMode = 'ear_judge' | 'bpm_compare' | 'dj_1_4' | 'dj_1_5' | 'mp_1_1';
 
 interface LunchBreakTrainerProps {
-  skill13: SkillProfile;
+  skills: SkillProfile[];
+  initialSubMode?: LunchSubMode;
+  bpmOnlyMode?: boolean;
+  sessionContextOverride?: SessionContext;
+  stopSignalRef?: React.MutableRefObject<(() => void) | null>;
   onRecordAttempt: (attempt: AttemptRecord) => Promise<void>;
+  onNavigateSkill?: (target: SkillId) => void;
 }
 
 function shuffleArray<T>(items: T[]): T[] {
@@ -18,8 +28,17 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
-export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTrainerProps) {
-  const [subMode, setSubMode] = useState<'ear_judge' | 'bpm_compare'>('ear_judge');
+export function LunchBreakTrainer({
+  skills,
+  initialSubMode = 'ear_judge',
+  bpmOnlyMode = false,
+  sessionContextOverride = 'lunch_quick',
+  stopSignalRef,
+  onRecordAttempt,
+  onNavigateSkill,
+}: LunchBreakTrainerProps) {
+  const [subMode, setSubMode] = useState<LunchSubMode>(bpmOnlyMode ? 'bpm_compare' : initialSubMode);
+  const childStopRef = useRef<(() => void) | null>(null);
 
   // Ear Judge state (5 quick Bluetooth-safe questions)
   const [ejIdx, setEjIdx] = useState(0);
@@ -38,18 +57,28 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
   const [bpmStartedMs, setBpmStartedMs] = useState<number>(() => Date.now());
   const [bpmSubmitting, setBpmSubmitting] = useState(false);
 
-  useEffect(() => {
-    return () => synthEngine.stopAll();
-  }, []);
+  const skill13 = skills.find((s) => s.skillId === 'DJ-1.3')!;
+  const skill14 = skills.find((s) => s.skillId === 'DJ-1.4')!;
+  const skill15 = skills.find((s) => s.skillId === 'DJ-1.5')!;
+  const skillMp = skills.find((s) => s.skillId === 'MP-1.1')!;
 
-  const currentEj = EAR_JUDGE_BANK[ejIdx];
-  const currentBpmQ = bpmQueue[bpmIdx];
-
-  const stopAudio = () => {
+  const stopAudio = useCallback(() => {
+    childStopRef.current?.();
     synthEngine.stopAll();
     setEjPlaying(false);
     setBpmPlayingWhich(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (stopSignalRef) stopSignalRef.current = stopAudio;
+    return () => {
+      if (stopSignalRef) stopSignalRef.current = null;
+      synthEngine.stopAll();
+    };
+  }, [stopAudio, stopSignalRef]);
+
+  const currentEj = EAR_JUDGE_BANK[ejIdx];
+  const currentBpmQ = bpmQueue[bpmIdx];
 
   // ==================== Ear Judge Handlers ====================
 
@@ -142,7 +171,7 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
       const attempt: AttemptRecord = {
         attemptId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         skillId: 'DJ-1.3',
-        sessionContext: 'lunch_quick',
+        sessionContext: sessionContextOverride,
         countedForMastery: true,
         lessonStep: 'transfer_test',
         scaffoldLevel: 'L0_blind',
@@ -174,63 +203,96 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
     setBpmStartedMs(Date.now());
   };
 
+  const activeMode = bpmOnlyMode ? 'bpm_compare' : subMode;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="notice-strip emerald">
-        <span>
-          <strong>午休轻练模式（100% 蓝牙 Beats 延迟免疫）</strong>：无需延迟校准、无需敲空格、纯鼠标轻点不吵同事。
-          每组 3–5 分钟，提交完成后自动写入本机档案。
-        </span>
-      </div>
-
-      <div className="skill-tabs" role="tablist" aria-label="午休蓝牙安全任务池">
-        <button
-          id="tab-ear-judge"
-          type="button"
-          role="tab"
-          aria-selected={subMode === 'ear_judge'}
-          className={`skill-tab ${subMode === 'ear_judge' ? 'active' : ''}`}
-          onClick={() => {
-            stopAudio();
-            setSubMode('ear_judge');
-          }}
-        >
-          <div className="skill-tab-top">
-            <span className="skill-code">LUNCH · 耳朵裁判</span>
-            <span className="status-tag">5 题 · 约 3 分钟</span>
-          </div>
-          <strong>盲听挑刺：稳拍与第 1 拍 Drop 辨识</strong>
-          <small style={{ color: 'var(--ink-muted)' }}>
-            强化回家 DJ-1.1 / DJ-1.2 听觉锚点，练出职业 DJ 的挑错耳朵
-          </small>
-        </button>
-
-        <button
-          id="tab-dj-1-3"
-          type="button"
-          role="tab"
-          aria-selected={subMode === 'bpm_compare'}
-          className={`skill-tab ${subMode === 'bpm_compare' ? 'active' : ''}`}
-          onClick={() => {
-            stopAudio();
-            setSubMode('bpm_compare');
-          }}
-        >
-          <div className="skill-tab-top">
-            <span className="skill-code">DJ-1.3 · 正式计档</span>
-            <span className={`status-tag ${skill13.status}`}>
-              {skill13.status === 'mastered' ? '听辨已通关' : `${bpmQueue.length} 题 · 含 ±2 BPM`}
+      {!bpmOnlyMode && (
+        <>
+          <div className="notice-strip emerald">
+            <span>
+              <strong>午休轻练模式（100% 蓝牙 Beats 延迟免疫）</strong>：无需延迟校准、纯鼠标轻点不吵同事。
+              全部 B 档听觉课与 16-Step 鼓机都在这里随时开玩！
             </span>
           </div>
-          <strong>BPM 速度听辨（无数字盲听快/慢/相同）</strong>
-          <small style={{ color: 'var(--ink-muted)' }}>
-            破除“Hi-Hat 越密 = 速度越快”错觉，成绩直接计入能力档案
-          </small>
-        </button>
-      </div>
+
+          <div className="subskill-strip" role="tablist" aria-label="午休蓝牙安全任务池">
+            <button
+              id="tab-ear-judge"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'ear_judge'}
+              className={`subskill-pill ${activeMode === 'ear_judge' ? 'active' : ''}`}
+              onClick={() => {
+                stopAudio();
+                setSubMode('ear_judge');
+              }}
+            >
+              <span className="pill-dot" />
+              耳朵裁判（热身 5 题）
+            </button>
+            <button
+              id="tab-dj-1-3"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'bpm_compare'}
+              className={`subskill-pill ${skill13.status === 'mastered' ? 'mastered' : ''} ${activeMode === 'bpm_compare' ? 'active' : ''}`}
+              onClick={() => {
+                stopAudio();
+                setSubMode('bpm_compare');
+              }}
+            >
+              <span className="pill-dot" />
+              DJ-1.3 BPM 盲听
+            </button>
+            <button
+              id="tab-lunch-dj-1-4"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'dj_1_4'}
+              className={`subskill-pill ${skill14.status === 'mastered' ? 'mastered' : ''} ${activeMode === 'dj_1_4' ? 'active' : ''}`}
+              onClick={() => {
+                stopAudio();
+                setSubMode('dj_1_4');
+              }}
+            >
+              <span className="pill-dot" />
+              DJ-1.4 乐句与段落
+            </button>
+            <button
+              id="tab-lunch-dj-1-5"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'dj_1_5'}
+              className={`subskill-pill ${skill15.status === 'mastered' ? 'mastered' : ''} ${activeMode === 'dj_1_5' ? 'active' : ''}`}
+              onClick={() => {
+                stopAudio();
+                setSubMode('dj_1_5');
+              }}
+            >
+              <span className="pill-dot" />
+              DJ-1.5 频段与冲突
+            </button>
+            <button
+              id="tab-lunch-mp-1-1"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'mp_1_1'}
+              className={`subskill-pill ${skillMp.status === 'mastered' ? 'mastered' : ''} ${activeMode === 'mp_1_1' ? 'active' : ''}`}
+              onClick={() => {
+                stopAudio();
+                setSubMode('mp_1_1');
+              }}
+            >
+              <span className="pill-dot" />
+              MP-1.1 16-Step 鼓机
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Sub-mode 1: Ear Judge */}
-      {subMode === 'ear_judge' && (
+      {activeMode === 'ear_judge' && (
         <section className="deck-panel">
           {!ejFinished ? (
             <>
@@ -301,11 +363,11 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
             <div className="coach-card pass">
               <h2 style={{ margin: 0 }}>午休耳朵热身完成：{ejScore} / {EAR_JUDGE_BANK.length} 题正确</h2>
               <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>
-                耳朵已经进入状态！接下来可以趁午休顺手刷完 <strong>DJ-1.3 BPM 盲听</strong>，或晚上回家在监听音箱直接拿下 DJ-1.2 放 Drop。
+                耳朵已经进入状态！继续顺手刷完 <strong>DJ-1.3 BPM 盲听</strong> 或 <strong>DJ-1.4 / 1.5</strong>，收尾 Level 1。
               </p>
               <div className="row-actions">
                 <button type="button" className="btn btn-primary" onClick={() => setSubMode('bpm_compare')}>
-                  继续午休挑战：DJ-1.3 BPM 快慢盲听 →
+                  继续挑战：DJ-1.3 BPM 盲听 →
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={restartEj}>
                   再练一组
@@ -317,7 +379,7 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
       )}
 
       {/* Sub-mode 2: DJ-1.3 BPM Blind Compare */}
-      {subMode === 'bpm_compare' && (
+      {activeMode === 'bpm_compare' && (
         <section className="deck-panel">
           {!bpmOutcome ? (
             <>
@@ -429,7 +491,7 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
                 </div>
                 <div className="metric-box">
                   <div className="metric-label">答对题数</div>
-                  <div className="metric-value">
+                  <div className="metric-value ok">
                     {bpmOutcome.metrics.correctItems} / {bpmOutcome.metrics.totalItems}
                   </div>
                 </div>
@@ -437,26 +499,63 @@ export function LunchBreakTrainer({ skill13, onRecordAttempt }: LunchBreakTraine
 
               <div className={`coach-card ${bpmOutcome.passed ? 'pass' : 'fail'}`}>
                 <div className="coach-row">
-                  <strong>目标标准 (Feed Up)：</strong>
-                  <span>{bpmOutcome.feedback.feedUp}</span>
-                </div>
-                <div className="coach-row">
-                  <strong>客观诊断 (Feed Back)：</strong>
+                  <strong>核心诊断：</strong>
                   <span>{bpmOutcome.feedback.feedBack}</span>
                 </div>
                 <div className="coach-row">
-                  <strong>下一步行动 (Feed Forward)：</strong>
+                  <strong>下一步行动：</strong>
                   <span>{bpmOutcome.feedback.feedForward}</span>
                 </div>
                 <div className="row-actions">
                   <button type="button" className="btn btn-primary" onClick={restartBpm}>
                     洗牌再挑战一轮 DJ-1.3
                   </button>
+                  {bpmOutcome.passed && onNavigateSkill && (
+                    <button type="button" className="btn btn-emerald" onClick={() => onNavigateSkill('DJ-1.4')}>
+                      进入下一关：DJ-1.4 乐句与段落 →
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
           )}
         </section>
+      )}
+
+      {activeMode === 'dj_1_4' && (
+        <Level1AudioLab
+          key="lunch-1.4"
+          skillId="DJ-1.4"
+          skillProfile={skill14}
+          prereqSatisfied={arePrerequisitesMastered(skills, 'DJ-1.4')}
+          sessionContext={sessionContextOverride}
+          stopSignalRef={childStopRef}
+          onRecordAttempt={onRecordAttempt}
+          onNavigateSkill={onNavigateSkill}
+        />
+      )}
+
+      {activeMode === 'dj_1_5' && (
+        <Level1AudioLab
+          key="lunch-1.5"
+          skillId="DJ-1.5"
+          skillProfile={skill15}
+          prereqSatisfied={arePrerequisitesMastered(skills, 'DJ-1.5')}
+          sessionContext={sessionContextOverride}
+          stopSignalRef={childStopRef}
+          onRecordAttempt={onRecordAttempt}
+          onNavigateSkill={onNavigateSkill}
+        />
+      )}
+
+      {activeMode === 'mp_1_1' && (
+        <StepSequencerTrainer
+          skillProfile={skillMp}
+          prereqSatisfied={arePrerequisitesMastered(skills, 'MP-1.1')}
+          sessionContext={sessionContextOverride}
+          stopSignalRef={childStopRef}
+          onRecordAttempt={onRecordAttempt}
+        />
       )}
     </div>
   );

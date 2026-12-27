@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { computeStablePassCount } from '../engine/scoring';
-import { formatMarkdownSummary } from '../storage/db';
+import { formatAttemptMetrics, formatMarkdownSummary } from '../storage/db';
 import type { ExportArchiveV1 } from '../types';
 
 interface ArchiveDrawerProps {
@@ -168,11 +168,7 @@ export function ArchiveDrawer({ archive, onClose, onImportMerge }: ArchiveDrawer
                         <div style={{ fontSize: 11, color: 'var(--amber)' }}>蓝牙热身（不计档）</div>
                       )}
                     </td>
-                    <td className="mono">
-                      {a.skillId === 'DJ-1.3'
-                        ? `${Math.round((a.metrics.accuracy ?? 0) * 100)}%`
-                        : `${Math.round((a.metrics.hitRate ?? 0) * 100)}% / SD ${a.metrics.timingSdMs ?? '-'}ms`}
-                    </td>
+                    <td className="mono">{formatAttemptMetrics(a)}</td>
                     <td>
                       <span className={`status-tag ${a.passed ? 'mastered' : 'corrective'}`}>
                         {a.passed ? '通过' : '纠错'}

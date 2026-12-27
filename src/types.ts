@@ -26,9 +26,28 @@ export type SkillStatus =
   | 'mastered'
   | 'review_due';
 
-export type SkillId = 'DJ-1.1' | 'DJ-1.2' | 'DJ-1.3';
+export type SkillId =
+  | 'DJ-1.1'
+  | 'DJ-1.2'
+  | 'DJ-1.3'
+  | 'DJ-1.4'
+  | 'DJ-1.5'
+  | 'DJ-2.1'
+  | 'DJ-2.2'
+  | 'DJ-2.3'
+  | 'DJ-2.4'
+  | 'DJ-2.5'
+  | 'MP-1.1';
 
 export type TrackId = 'pulse-124' | 'techno-134' | 'dnb-172' | 'minimal-110';
+
+export type DualDeckTrackId =
+  | 'deck-pulse-124'
+  | 'deck-pulse-126'
+  | 'deck-techno-132'
+  | 'deck-techno-136'
+  | 'deck-dnb-170'
+  | 'deck-dnb-174';
 
 export type ErrorCode =
   | 'HALF_TEMPO_LOCK'
@@ -41,7 +60,38 @@ export type ErrorCode =
   | 'SNARE_CONFUSION'
   | 'INCONSISTENT_COUNTING'
   | 'HIHAT_DENSITY_ILLUSION'
-  | 'BPM_DIRECTION_CONFUSION';
+  | 'BPM_DIRECTION_CONFUSION'
+  // DJ-1.4 Phrasing & Structure
+  | 'PHRASE_DRIFT_LOST'
+  | 'FAKEOUT_MISSED'
+  | 'SECTION_ROLE_CONFUSION'
+  // DJ-1.5 Frequency Bands & Clashes
+  | 'KICK_BASS_CONFUSION'
+  | 'LOW_CLASH_DEAFNESS'
+  | 'BAND_CHANGE_MISSED'
+  // DJ-2.1 Cue & Launch
+  | 'CUE_ON_SILENCE'
+  | 'CUE_LATE_TRANSIENT'
+  | 'LATE_LAUNCH_REACTION'
+  | 'EARLY_LAUNCH_RUSH'
+  // DJ-2.2 Tempo Matching
+  | 'WRONG_TEMPO_DIRECTION'
+  | 'TEMPO_OSCILLATION'
+  | 'TEMPO_TIMEOUT'
+  // DJ-2.3 Beatmatching
+  | 'WRONG_NUDGE_DIRECTION'
+  | 'UNCORRECTED_TEMPO_DRIFT'
+  | 'ALIGNMENT_TOO_SLOW'
+  // DJ-2.4 / DJ-2.5 Fader & First Full Mix
+  | 'CENTER_LOUDNESS_SPIKE'
+  | 'ENERGY_DIP_VALLEY'
+  | 'ABRUPT_FADER_CUT'
+  | 'INCOMPLETE_HANDOFF'
+  | 'PHRASE_BAR_MISMATCH'
+  // MP-1.1 Step Sequencer
+  | 'SEQ_PATTERN_MISMATCH'
+  | 'MISSING_GHOST_OR_VELOCITY'
+  | 'DNB_FOUR_ON_FLOOR_ERROR';
 
 export interface CalibrationRecord {
   id: string;
@@ -58,7 +108,20 @@ export interface CalibrationRecord {
 
 export interface RawTelemetryEvent {
   tAudio: number;
-  type: 'tap' | 'mark_downbeat' | 'launch_drop' | 'ear_choice';
+  type:
+    | 'tap'
+    | 'mark_downbeat'
+    | 'launch_drop'
+    | 'ear_choice'
+    | 'phrase_mark'
+    | 'section_choice'
+    | 'band_choice'
+    | 'play'
+    | 'cue'
+    | 'tempo'
+    | 'nudge'
+    | 'fader'
+    | 'seq_submit';
   value?: number;
   meta?: string;
 }
@@ -74,6 +137,26 @@ export interface AttemptMetrics {
   totalItems?: number;
   correctItems?: number;
   perBeatErrorsMs?: number[];
+  // DJ-1.4
+  sectionAccuracy?: number;
+  phraseBoundaryHitRate?: number;
+  // DJ-1.5
+  stemAccuracy?: number;
+  clashAccuracy?: number;
+  // DJ-2.1
+  cuePointErrorMs?: number;
+  // DJ-2.2 / DJ-2.5
+  bpmDelta?: number;
+  // DJ-2.3 / DJ-2.5
+  timeToAlignSec?: number;
+  phaseLockRatio?: number;
+  wrongWayNudgeCount?: number;
+  // DJ-2.4 / DJ-2.5
+  maxRmsDeviationDb?: number;
+  clipCount?: number;
+  phraseBarOffset?: number;
+  // MP-1.1
+  grooveValid?: boolean;
 }
 
 export interface AttemptRecord {
@@ -83,7 +166,7 @@ export interface AttemptRecord {
   countedForMastery: boolean;
   lessonStep: LessonStepType;
   scaffoldLevel: ScaffoldLevel;
-  trackId: TrackId;
+  trackId: string;
   isUnseenTrack: boolean;
   trackBpm: number;
   calibrationId: string;
@@ -149,9 +232,16 @@ export interface FeedbackCardData {
   feedForward: string;
   trajectory?: TrajectoryInsight;
   correctiveAction?: {
-    id: 'solo_kick' | 'accent_110' | 'recalibrate' | 'hihat_trap_drill' | 'retry_guided';
+    id:
+      | 'solo_kick'
+      | 'accent_110'
+      | 'recalibrate'
+      | 'hihat_trap_drill'
+      | 'retry_guided'
+      | 'jump_skill';
     label: string;
     description: string;
+    targetSkillId?: SkillId;
   };
 }
 
@@ -193,6 +283,70 @@ export interface BpmCompareQuestion {
   style: 'four_on_floor' | 'techno' | 'dnb_2step';
   hiHatTrap: boolean;
   correctAnswer: 'slower' | 'same' | 'faster';
+  explanation: string;
+}
+
+// ==================== Phase 03 Data Types ====================
+
+export type SectionTag = 'intro' | 'breakdown' | 'buildup' | 'drop' | 'outro';
+
+export interface SectionClassifyQuestion {
+  id: string;
+  style: 'techno' | 'dnb_2step';
+  bpm: number;
+  section: SectionTag;
+  fakeout?: boolean;
+  prompt: string;
+  explanation: string;
+}
+
+export type BandStemChoice = 'kick' | 'bass' | 'mid' | 'high';
+export type ClashChoice = 'low_clash' | 'mid_clash' | 'high_clash' | 'clean_blend';
+
+export interface StemDetectQuestion {
+  id: string;
+  style: 'four_on_floor' | 'techno' | 'dnb_2step';
+  bpm: number;
+  action: 'mute' | 'add';
+  targetBand: BandStemChoice;
+  prompt: string;
+  explanation: string;
+}
+
+export interface FreqClashQuestion {
+  id: string;
+  style: 'techno' | 'dnb_2step';
+  bpm: number;
+  clashType: ClashChoice;
+  prompt: string;
+  explanation: string;
+}
+
+export interface DualDeckTrackSpec {
+  id: DualDeckTrackId;
+  title: string;
+  genre: string;
+  bpm: number;
+  style: 'four_on_floor' | 'techno' | 'dnb_2step';
+  voicing: 'A' | 'B';
+  rootFreq: number;
+  description: string;
+}
+
+/** 0 = off, 1 = ghost (soft), 2 = normal, 3 = accent */
+export type StepVelocity = 0 | 1 | 2 | 3;
+
+/** 4 rows: [Kick, Snare, Closed Hat, Open Hat], each length 16 */
+export type SequencerPattern = StepVelocity[][];
+
+export interface SequencerChallenge {
+  id: string;
+  title: string;
+  style: 'techno' | 'dnb_2step';
+  bpm: number;
+  swingPct: number;
+  prompt: string;
+  reference: SequencerPattern;
   explanation: string;
 }
 
