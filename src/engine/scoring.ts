@@ -1,10 +1,14 @@
 import type {
   AttemptMetrics,
+  AttemptRecord,
   BpmCompareQuestion,
   CalibrationRecord,
   ErrorCode,
   FeedbackCardData,
+  LiveTapJudgement,
+  SkillId,
   SkillProfile,
+  TrajectoryInsight,
 } from '../types';
 
 function median(values: number[]): number {
@@ -106,6 +110,205 @@ export interface EvaluationOutcome {
 }
 
 /**
+ * Real-time studio-grade timing judgment for a single press (used in L3/L2/corrective/warmup,
+ * strictly hidden in L0 blind transfer exams per Sweller's Guidance Fading Effect).
+ */
+export function judgeLiveTap(
+  errorMs: number,
+  skillId: 'DJ-1.1' | 'DJ-1.2'
+): LiveTapJudgement {
+  const rounded = Math.round(errorMs);
+  const abs = Math.abs(rounded);
+  const lockedLimit = skillId === 'DJ-1.1' ? 20 : 25;
+  const okLimit = skillId === 'DJ-1.1' ? 45 : 60;
+
+  if (abs <= lockedLimit) {
+    return {
+      errorMs: rounded,
+      grade: 'locked',
+      label: 'LOCKED · 精准咬合',
+    };
+  }
+  if (abs <= okLimit) {
+    return {
+      errorMs: rounded,
+      grade: rounded < 0 ? 'early' : 'late',
+      label: rounded < 0 ? 'EARLY · 微抢' : 'LATE · 微拖',
+    };
+  }
+  return {
+    errorMs: rounded,
+    grade: 'off_beat',
+    label: rounded < 0 ? '偏早过多' : '偏晚过多',
+  };
+}
+
+/**
+ * Deterministic Trajectory Pattern Analyzer (FB-003):
+ * Extracts actionable timing patterns from perBeatErrorsMs[] without repeating summary box numbers.
+ */
+export function analyzeTimingTrajectory(
+  errorsMs: number[],
+  unitLabel: '拍' | '小节'
+): TrajectoryInsight {
+  if (errorsMs.length < 4) {
+    return {
+      patternCode: 'insufficient_data',
+      headline: '有效样本偏少',
+      detail: '本轮捕捉到的有效击拍不足，未能形成完整轨迹。',
+      actionTip: '先听完热身小节并随重音轻点头，确保每一拍/每小节第 1 拍都有稳定落键。',
+    };
+  }
+
+  const sd = sampleSd(errorsMs);
+  const avg = mean(errorsMs);
+  const spikeThreshold = unitLabel === '拍' ? 35 : 42;
+  const allSpikes = errorsMs
+    .map((err, idx) => ({ idx: idx + 1, err, abs: Math.abs(err) }))
+    .filter((item) => item.abs > spikeThreshold)
+    .sort((a, b) => b.abs - a.abs);
+
+  const rankedWorst = allSpikes.slice(0, 2);
+  const pinpoint =
+    rankedWorst.length > 0
+      ? `最大偏移落点：${rankedWorst
+          .map((w) => `第 ${w.idx} ${unitLabel}（${w.err > 0 ? '拖 ' : '抢 '}${Math.abs(Math.round(w.err))} ms）`)
+          .join('、')}`
+      : undefined;
+
+  // 0. Systematic tight offset (stable groove shifted early or late — never mislabel as isolated_spikes)
+  if (Math.abs(avg) >= 30 && sd <= 28) {
+    const early = avg < 0;
+    return {
+      patternCode: 'systematic_bias',
+      headline: early ? '整体恒定抢拍（稳但偏早）' : '整体恒定拖拍（稳但偏晚）',
+      pinpoint,
+      detail: `每${unitLabel}间隔其实很均匀，但整体重心稳定${early ? '提前' : '滞后'}，常见于神经抢拍习惯（NMA）或设备校准偏置微漂。`,
+      actionTip: early
+        ? '先快速复核 10 秒延迟校准；敲击时刻意“等听见底鼓下砸再落键”。'
+        : '先复核 10 秒延迟校准，确认非蓝牙输出后随底鼓轻点头预备手指。',
+    };
+  }
+
+  // 1. Slow warm-up lock-in (first 3 beats shaky, remaining very tight)
+  if (errorsMs.length >= 7) {
+    const headSd = sampleSd(errorsMs.slice(0, 3));
+    const tailSd = sampleSd(errorsMs.slice(3));
+    if (headSd > 32 && tailSd <= 22) {
+      return {
+        patternCode: 'slow_warmup',
+        headline: '慢热进入型（后程极稳）',
+        pinpoint,
+        detail: `前 3 ${unitLabel}还在找手感，一旦进入状态后半段咬合非常扎实。`,
+        actionTip: '正式开始落键前，先在热身拍里用脚或脖子跟着轻点 4 下，进第一拍就一步到位。',
+      };
+    }
+  }
+
+  // 2. Correction overshoot / zig-zag (check BEFORE half-mean drift so odd-length alternating swings aren't misread as linear drift)
+  let zigZags = 0;
+  for (let i = 1; i < errorsMs.length; i++) {
+    if (errorsMs[i] * errorsMs[i - 1] < 0 && Math.abs(errorsMs[i] - errorsMs[i - 1]) >= 45) {
+      zigZags++;
+    }
+  }
+  if (zigZags >= 2 && zigZags / (errorsMs.length - 1) >= 0.35) {
+    return {
+      patternCode: 'overshoot_zigzag',
+      headline: '纠偏过冲震荡（早一拍、晚一拍来回拉扯）',
+      pinpoint,
+      detail: '发现自己偏早或偏晚后下意识猛拉回来，导致连续几拍在正负之间来回摆动。',
+      actionTip: '察觉跑偏时不要猛修正，保持肩膀随底鼓均匀晃动，用 2 拍时间平滑贴回主拍。',
+    };
+  }
+
+  // 3. Progressive rushing or dragging drift (first half vs second half)
+  const mid = Math.floor(errorsMs.length / 2);
+  const firstHalfMean = mean(errorsMs.slice(0, mid));
+  const secondHalfMean = mean(errorsMs.slice(mid));
+  const driftDelta = secondHalfMean - firstHalfMean;
+
+  if (driftDelta <= -20) {
+    return {
+      patternCode: 'rushing_drift',
+      headline: '前稳后抢（后半程越敲越快）',
+      pinpoint,
+      detail: `前半段贴得很紧，后半程重心明显向前漂移（相对前半段抢早约 ${Math.round(Math.abs(driftDelta))} ms）。`,
+      actionTip: '敲到后半段时刻意把注意力拉回底鼓下砸的瞬间，吐一口气放松手腕，等鼓响再落键。',
+    };
+  }
+
+  if (driftDelta >= 20) {
+    return {
+      patternCode: 'dragging_drift',
+      headline: '后程微拖（注意力轻微滞后）',
+      pinpoint,
+      detail: `前半段较准，后半程反应逐渐滞后（相对前半段拖晚约 ${Math.round(driftDelta)} ms）。`,
+      actionTip: '不要等声音完全消失才按，让手指贴着键帽预备，靠身体律动而非被动反应触发。',
+    };
+  }
+
+  // 4. High variance / non-linear jitter (NEVER fall through to steady_locked when SD > 35 ms!)
+  if (sd > 35) {
+    return {
+      patternCode: 'high_jitter',
+      headline: '拍点起伏偏大（节奏网格未稳）',
+      pinpoint,
+      detail: '多拍之间快慢起伏较明显，内部时钟尚未与底鼓完全同步。',
+      actionTip: '切至 110 BPM 降速纠错轨并打开 909 合奏音，用耳朵听每一次敲击是否与底鼓合为单声。',
+    };
+  }
+
+  // 5. Broad systematic offset with moderate variance
+  if (Math.abs(avg) >= 30) {
+    const early = avg < 0;
+    return {
+      patternCode: 'systematic_bias',
+      headline: early ? '重心持续偏早' : '重心持续偏晚',
+      pinpoint,
+      detail: `整体落点持续偏向主拍${early ? '之前' : '之后'}，导致多拍超出理想咬合窗。`,
+      actionTip: early
+        ? '放慢半口气，盯住底鼓发声瞬态再落下手指。'
+        : '随鼓点轻轻点头预备，在第 4 拍尾声提前将手指悬在键帽上。',
+    };
+  }
+
+  // 6. Truly sparse isolated spikes while overall groove is tight
+  const maxSparseSpikes = Math.max(2, Math.floor(errorsMs.length * 0.35));
+  if (allSpikes.length > 0 && allSpikes.length <= maxSparseSpikes) {
+    return {
+      patternCode: 'isolated_spikes',
+      headline: '整体在线，个别节点走神',
+      pinpoint,
+      detail: '大部分拍点都很干净，失分集中在少数 1–2 个孤立节点。',
+      actionTip: '盯着刚才偏离最大的那个位置，心里轻声数“1-2-3-4”防止中途断神。',
+    };
+  }
+
+  return {
+    patternCode: 'steady_locked',
+    headline: '全程锁定（无明显漂移）',
+    pinpoint,
+    detail: '前后半段重心一致，手指与内部节拍器形成稳定闭环。',
+    actionTip: '保持这份松弛感，下一步可通过降低视觉辅助或换陌生曲风检验真实迁移力。',
+  };
+}
+
+/**
+ * Counts independent formal blind passes for Automaticity progress (1/3 -> 3/3).
+ * Never alters or deletes historical failures.
+ */
+export function computeStablePassCount(attempts: AttemptRecord[], skillId: SkillId): number {
+  return attempts.filter(
+    (a) =>
+      a.skillId === skillId &&
+      a.countedForMastery &&
+      a.passed &&
+      (a.lessonStep === 'transfer_test' || a.lessonStep === 'delayed_review' || skillId === 'DJ-1.3')
+  ).length;
+}
+
+/**
  * DJ-1.1: Steady Pulse Tapping Evaluation
  * Criteria ([Agent 教学假设]):
  * - hitRate >= 0.90
@@ -199,14 +402,14 @@ export function evaluateSteadyPulse(params: {
     !errors.includes('HALF_TEMPO_LOCK') &&
     !errors.includes('DOUBLE_TEMPO_LOCK');
 
+  const trajectory = analyzeTimingTrajectory(signedErrorsMs, '拍');
   const feedback = buildSteadyPulseFeedback({
     passed,
     countedForMastery: params.countedForMastery,
-    hitRate,
     meanAsync,
     sdMs,
-    maxAbsMs,
     errors,
+    trajectory,
   });
 
   return {
@@ -226,23 +429,23 @@ export function evaluateSteadyPulse(params: {
 function buildSteadyPulseFeedback(args: {
   passed: boolean;
   countedForMastery: boolean;
-  hitRate: number;
   meanAsync: number;
   sdMs: number;
-  maxAbsMs: number;
   errors: ErrorCode[];
+  trajectory: TrajectoryInsight;
 }): FeedbackCardData {
-  const feedUp = '目标：有效击拍率 ≥ 90%，稳定度 SD ≤ 35 ms，最大单拍偏差 ≤ 80 ms，不出现倍速、半速或乱按误锁。';
+  const feedUp = '达标线：击拍 ≥ 90% · 稳定度 SD ≤ 35 ms · 最大单拍 ≤ 80 ms';
 
   if (args.passed) {
     return {
       passed: true,
       countedForMastery: args.countedForMastery,
       feedUp,
-      feedBack: `表现达标！有效击拍 ${Math.round(args.hitRate * 100)}%，去偏置稳定度 SD = ${args.sdMs} ms，平均偏移 ${args.meanAsync > 0 ? '+' : ''}${args.meanAsync} ms。你的内部节拍器已经稳稳咬住了底鼓。`,
+      trajectory: args.trajectory,
+      feedBack: args.trajectory.detail,
       feedForward: args.countedForMastery
-        ? '直接进入下一环节（降低视觉辅助或切换陌生 Techno 音轨检验迁移能力）。'
-        : '本次为蓝牙热身模式（不计入正式档案）；回家切到监听音箱完成低延迟验证即可正式解锁。',
+        ? args.trajectory.actionTip
+        : '本次为蓝牙热身（不计正式档），切回低延迟监听再跑一次盲测即可记入稳固度。',
     };
   }
 
@@ -252,14 +455,15 @@ function buildSteadyPulseFeedback(args: {
       passed: false,
       countedForMastery: args.countedForMastery,
       feedUp,
+      trajectory: args.trajectory,
       feedBack: isDouble
-        ? '检测到「倍速/过密敲击」：你敲击的频率远高于主拍（可能是被高频 Hi-Hat 带跑，或连续多按了多余拍点）。'
-        : '检测到「半速误锁」：你每两拍才敲一次，把小节的一半当成了一整拍。',
-      feedForward: '不要硬重复原曲！点击下方进入「纯底鼓 Solo 纠错」：静音高频打击乐，只盯住最沉的 Kick 每拍单次敲击找回主骨架。',
+        ? '锚点翻倍：手指被高频 Hi-Hat 带快，或中途多按了碎拍。'
+        : '锚点减半：每两拍才落一次键，漏掉了中间一拍。',
+      feedForward: '切「纯底鼓 Solo」静音高频，只听最沉的 Kick 一拍敲一下找回主骨架。',
       correctiveAction: {
         id: 'solo_kick',
         label: '启动「纯底鼓 Solo」专项纠错',
-        description: '切至 110 BPM 并静音 Hi-Hat/Snare，仅保留清晰 Kick 瞬态重构主拍锚点。',
+        description: '静音高频打击乐，仅保留清晰 Kick 重构主拍锚点。',
       },
     };
   }
@@ -273,14 +477,15 @@ function buildSteadyPulseFeedback(args: {
       passed: false,
       countedForMastery: args.countedForMastery,
       feedUp,
-      feedBack: `好消息：你的节奏稳定性其实很出色（SD = ${args.sdMs} ms），但整体恒定${early ? '偏早' : '偏晚'}了 ${Math.abs(args.meanAsync)} ms（类似心理学中的感觉运动提前 NMA 效应或设备校准微偏）。`,
+      trajectory: args.trajectory,
+      feedBack: `节奏本身很稳，只是整体习惯性${early ? '提前抢按' : '延后半拍'}（常见神经提前 NMA 效应或监听偏置微漂）。`,
       feedForward: early
-        ? '建议先复核 10 秒延迟校准；实操时试着“等听见底鼓砸出来的那一瞬间”再落键，而不是凭预判提前抢按。'
-        : '建议先复核 10 秒延迟校准，确认未误连蓝牙设备后，随重音轻点头提前预备手指。',
+        ? '先快速复核 10 秒延迟校准；敲击时刻意“等听见底鼓下砸再落键”。'
+        : '先复核 10 秒延迟校准，确认非蓝牙输出后随底鼓轻点头预备手指。',
       correctiveAction: {
         id: 'recalibrate',
-        label: '重新做 10 秒延迟校准',
-        description: '排除监听环境或校准偏置漂移，再回来重测即可轻松达标。',
+        label: '复核 10 秒延迟校准',
+        description: '排除监听延迟漂移后重测即可轻松过关。',
       },
     };
   }
@@ -289,12 +494,13 @@ function buildSteadyPulseFeedback(args: {
     passed: false,
     countedForMastery: args.countedForMastery,
     feedUp,
-    feedBack: `当前有效击拍 ${Math.round(args.hitRate * 100)}%，稳定度 SD = ${args.sdMs} ms（目标 ≤ 35 ms），最大偏差 ${args.maxAbsMs} ms，敲击间隔存在明显漂移。`,
-    feedForward: '放慢速度建立手感最有效：切至 110 BPM 降速纠错轨，打开 909 Rimshot 合奏提示，用耳朵听每一次敲击是否与底鼓合成单一清脆声。',
+    trajectory: args.trajectory,
+    feedBack: args.trajectory.detail,
+    feedForward: `${args.trajectory.actionTip}（或切 110 BPM 降速轨配 909 合奏音把漂移压实）`,
     correctiveAction: {
       id: 'accent_110',
       label: '进入 110 BPM 降速稳拍纠错',
-      description: '降低速度并开启 909 合奏反馈，先在低速把 SD 压到 25 ms 以内。',
+      description: '降低速度并开启 909 合奏反馈，先把单拍漂移收紧。',
     },
   };
 }
@@ -380,18 +586,15 @@ export function evaluateDownbeatDrop(params: {
   if (matchedErrorsMs.length >= 3 && meanAsync >= 35) errors.push('CONSISTENT_LATE_BIAS');
 
   const passed = hitRate >= 0.85 && beat3ConfusionCount === 0;
+  const trajectory = analyzeTimingTrajectory(matchedErrorsMs, '小节');
 
   const feedback = buildDownbeatFeedback({
     passed,
     countedForMastery: params.countedForMastery,
-    hitRate,
-    matchedCount: matchedErrorsMs.length,
-    totalBars: targetDownbeats.length,
     meanAsync,
-    sdMs,
     beat3ConfusionCount,
     snareConfusionCount,
-    errors,
+    trajectory,
   });
 
   return {
@@ -413,26 +616,23 @@ export function evaluateDownbeatDrop(params: {
 function buildDownbeatFeedback(args: {
   passed: boolean;
   countedForMastery: boolean;
-  hitRate: number;
-  matchedCount: number;
-  totalBars: number;
   meanAsync: number;
-  sdMs: number;
   beat3ConfusionCount: number;
   snareConfusionCount: number;
-  errors: ErrorCode[];
+  trajectory: TrajectoryInsight;
 }): FeedbackCardData {
-  const feedUp = '目标：在无 Quantize 自动吸附下，连续小节第 1 拍命中率 ≥ 85%（±60 ms 窗内），且 0 次误踩第 3 拍。';
+  const feedUp = '达标线：无吸附第 1 拍命中 ≥ 85%（±60 ms 窗）· 第 3 拍误踩 = 0';
 
   if (args.passed) {
     return {
       passed: true,
       countedForMastery: args.countedForMastery,
       feedUp,
-      feedBack: `漂亮！${args.totalBars} 个小节精准踩中 ${args.matchedCount} 次第 1 拍（命中率 ${Math.round(args.hitRate * 100)}%，0 次反拍混淆，稳定度 SD = ${args.sdMs} ms）。Drop 进场严丝合缝！`,
+      trajectory: args.trajectory,
+      feedBack: `Drop 精准咬合第 1 拍起点。${args.trajectory.detail}`,
       feedForward: args.countedForMastery
-        ? '你已经建立了 DJ 最核心的“抓数字 1”肌肉直觉，接下来切换陌生 172 BPM DnB 或关闭视觉灯完成迁移认证！'
-        : '本次为预演或蓝牙热身模式（不计入正式能力档案）；请先在低延迟监听下通关 DJ-1.1，再完成本关正式认证。',
+        ? '保持“1-2-3-4-落”的身体预备感，可切 172 BPM DnB 或关闭提示灯冲击稳固度 3/3。'
+        : '本次为预演或蓝牙热身（不计正式档），完成 DJ-1.1 并在低延迟监听下复测即可正式记入稳固度。',
     };
   }
 
@@ -441,12 +641,13 @@ function buildDownbeatFeedback(args: {
       passed: false,
       countedForMastery: args.countedForMastery,
       feedUp,
-      feedBack: `检测到 ${args.beat3ConfusionCount} 次「第 3 拍反拍混淆」：你在小节正中间放出了 Drop，导致乐句重心完全颠倒。`,
-      feedForward: '切入「110 BPM 第 1 拍重音提示」纠错：每次默数“1（重音）- 2 - 3 - 4”，刻意留意小节起点低音与和弦的“重新开始感”。',
+      trajectory: args.trajectory,
+      feedBack: '小节重心颠倒：落点掉在了小节正中（第 3 拍），导致低音进场与鼓组错位。',
+      feedForward: '切「110 BPM 重音锚点」，默数“1（重）- 2 - 3 - 4”，听出每 4 拍的“重新起跑感”再落键。',
       correctiveAction: {
         id: 'accent_110',
         label: '启动「第 1 拍重音锚点」纠错',
-        description: '降速至 110 BPM 并叠加清晰的 Beat 1 提示音，连续找准 4 个小节后再撤除提示。',
+        description: '降速至 110 BPM 并开启第 1 拍提示音，先稳住 4 个小节重心。',
       },
     };
   }
@@ -456,22 +657,31 @@ function buildDownbeatFeedback(args: {
       passed: false,
       countedForMastery: args.countedForMastery,
       feedUp,
-      feedBack: `检测到 ${args.snareConfusionCount} 次「Snare 抢戏误踩」：你的落点偏向了第 2 或第 4 拍的军鼓，而非第 1 拍底鼓。`,
-      feedForward: '进入「纯底鼓 Solo + 第 1 拍重音」纠错，先屏蔽军鼓干扰，确认“咚（1）- 哒（2）- 咚（3）- 哒（4）”中第 1 拍的位置。',
+      trajectory: args.trajectory,
+      feedBack: '军鼓抢戏：手指被第 2/4 拍清脆的 Snare 吸走，偏离了第 1 拍底鼓起点。',
+      feedForward: '切「纯底鼓 Solo」先屏蔽军鼓，把“咚（1）- 哒（2）- 咚（3）- 哒（4）”的起点刻进耳朵。',
       correctiveAction: {
         id: 'solo_kick',
         label: '静音军鼓：纯底鼓找第 1 拍',
-        description: '暂时拿掉 Snare，只听 Kick 与第 1 拍重音建立强拍直觉。',
+        description: '屏蔽 Snare 干扰，只听底鼓与第 1 拍锚点重建强拍直觉。',
       },
     };
   }
+
+  const biasHint =
+    args.meanAsync <= -30
+      ? '落键偏急，常在数到“4”刚过就提前按下。'
+      : args.meanAsync >= 30
+        ? '反应略慢半拍，听到第 1 拍响起后才补按。'
+        : args.trajectory.detail;
 
   return {
     passed: false,
     countedForMastery: args.countedForMastery,
     feedUp,
-    feedBack: `本次踩中 ${args.matchedCount}/${args.totalBars} 次（命中率 ${Math.round(args.hitRate * 100)}%，平均偏移 ${args.meanAsync > 0 ? '+' : ''}${args.meanAsync} ms），部分 Drop 落点超出 ±60 ms 咬合窗口。`,
-    feedForward: '默数“1 - 2 - 3 - 4 - 落！”，在第 4 拍时把手指悬停就位，进入 110 BPM 重音模式把稳定度练扎实。',
+    trajectory: args.trajectory,
+    feedBack: biasHint,
+    feedForward: '第 4 拍时手指贴键悬停、顺势落下；切 110 BPM 重音轨练出条件反射。',
     correctiveAction: {
       id: 'accent_110',
       label: '进入 110 BPM 踩拍重音巩固',

@@ -106,8 +106,39 @@ export interface SkillProfile {
   nextReviewAt?: string;
   reviewStage: 0 | 1 | 2 | 3 | 4;
   reviewPriority: number;
+  /** Number of independent low-latency blind passes toward 3/3 automaticity ([Agent 教学假设]) */
+  stablePassCount?: number;
   dominantErrorCodes: ErrorCode[];
   attemptIds: string[];
+}
+
+export type TapGrade = 'locked' | 'early' | 'late' | 'off_beat';
+
+export interface LiveTapJudgement {
+  errorMs: number;
+  grade: TapGrade;
+  label: string;
+  barIndex?: number;
+  beatInBar?: number;
+}
+
+export type TrajectoryPatternCode =
+  | 'steady_locked'
+  | 'rushing_drift'
+  | 'dragging_drift'
+  | 'slow_warmup'
+  | 'overshoot_zigzag'
+  | 'systematic_bias'
+  | 'high_jitter'
+  | 'isolated_spikes'
+  | 'insufficient_data';
+
+export interface TrajectoryInsight {
+  patternCode: TrajectoryPatternCode;
+  headline: string;
+  pinpoint?: string;
+  detail: string;
+  actionTip: string;
 }
 
 export interface FeedbackCardData {
@@ -116,6 +147,7 @@ export interface FeedbackCardData {
   feedUp: string;
   feedBack: string;
   feedForward: string;
+  trajectory?: TrajectoryInsight;
   correctiveAction?: {
     id: 'solo_kick' | 'accent_110' | 'recalibrate' | 'hihat_trap_drill' | 'retry_guided';
     label: string;

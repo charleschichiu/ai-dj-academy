@@ -4,7 +4,8 @@ import { ArchiveDrawer } from './components/ArchiveDrawer';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { HomeStudioTrainer } from './components/HomeStudioTrainer';
 import { LunchBreakTrainer } from './components/LunchBreakTrainer';
-import { computeNextReviewState } from './engine/scoring';
+import { RoadmapDrawer } from './components/RoadmapDrawer';
+import { computeNextReviewState, computeStablePassCount } from './engine/scoring';
 import { createEmptyArchive, loadArchive, mergeArchives, saveArchive } from './storage/db';
 import type { AttemptRecord, CalibrationRecord, ExportArchiveV1, SessionContext, SkillProfile } from './types';
 
@@ -17,11 +18,13 @@ function detectIsSafari(): boolean {
 export default function App() {
   const [archive, setArchive] = useState<ExportArchiveV1>(() => createEmptyArchive());
   const archiveRef = useRef<ExportArchiveV1>(archive);
+  const stopTrainerRef = useRef<(() => void) | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [scene, setScene] = useState<SessionContext>('home_focused');
   const [showCalibration, setShowCalibration] = useState(true);
   const [bluetoothWarmupMode, setBluetoothWarmupMode] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
+  const [showRoadmap, setShowRoadmap] = useState(false);
   const [volume, setVolume] = useState(0.78);
   const [dismissSafariBanner, setDismissSafariBanner] = useState(false);
 
@@ -66,18 +69,20 @@ export default function App() {
       ...attempt,
       countedForMastery: effectiveCountedForMastery,
     };
+    const nextAttempts = [...curr.attempts, normalizedAttempt];
 
     const updatedSkills: SkillProfile[] = curr.skills.map((skill) => {
       if (skill.skillId !== normalizedAttempt.skillId) return skill;
 
       const attemptIds = [...skill.attemptIds, normalizedAttempt.attemptId];
+      const stablePassCount = computeStablePassCount(nextAttempts, skill.skillId);
       const dominantErrorCodes = Array.from(
         new Set([...skill.dominantErrorCodes, ...normalizedAttempt.detectedErrorCodes])
       ).slice(-5);
 
       // Bluetooth C-tier or prereq-preview attempts are recorded append-only and NEVER mutate formal mastery!
       if (!effectiveCountedForMastery) {
-        return { ...skill, attemptIds };
+        return { ...skill, attemptIds, stablePassCount };
       }
 
       const isTransferOrReview =
@@ -90,6 +95,7 @@ export default function App() {
         return {
           ...skill,
           ...nextReview,
+          stablePassCount,
           currentScaffold: normalizedAttempt.passed ? 'L0_blind' : skill.currentScaffold,
           dominantErrorCodes,
           attemptIds,
@@ -100,6 +106,7 @@ export default function App() {
       if (skill.status === 'mastered') {
         return {
           ...skill,
+          stablePassCount,
           dominantErrorCodes,
           attemptIds,
         };
@@ -109,6 +116,7 @@ export default function App() {
         ...skill,
         status: (normalizedAttempt.passed ? 'transfer_pending' : 'corrective') as SkillProfile['status'],
         currentScaffold: (normalizedAttempt.passed ? 'L1_minimal' : skill.currentScaffold) as SkillProfile['currentScaffold'],
+        stablePassCount,
         dominantErrorCodes,
         attemptIds,
       };
@@ -124,7 +132,7 @@ export default function App() {
     const next: ExportArchiveV1 = {
       ...curr,
       skills: finalSkills,
-      attempts: [...curr.attempts, normalizedAttempt],
+      attempts: nextAttempts,
     };
     await commitArchive(next);
   };
@@ -225,10 +233,24 @@ export default function App() {
           </label>
 
           <button
+            id="btn-open-roadmap"
+            type="button"
+            className="btn"
+            onClick={() => {
+              stopTrainerRef.current?.();
+              synthEngine.stopAll();
+              setShowRoadmap(true);
+            }}
+          >
+            课程路线图
+          </button>
+
+          <button
             id="btn-open-archive"
             type="button"
             className="btn"
             onClick={() => {
+              stopTrainerRef.current?.();
               synthEngine.stopAll();
               setShowArchive(true);
             }}
@@ -279,13 +301,23 @@ export default function App() {
         ) : (
           <HomeStudioTrainer
             skills={archive.skills}
+            attempts={archive.attempts}
             calibration={latestCalibration}
             bluetoothWarmupMode={bluetoothWarmupMode}
+            stopTrainerRef={stopTrainerRef}
             onRecordAttempt={handleRecordAttempt}
             onOpenCalibration={() => setShowCalibration(true)}
           />
         )}
       </main>
+
+      {showRoadmap && (
+        <RoadmapDrawer
+          skills={archive.skills}
+          attempts={archive.attempts}
+          onClose={() => setShowRoadmap(false)}
+        />
+      )}
 
       {showArchive && (
         <ArchiveDrawer

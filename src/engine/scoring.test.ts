@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { BPM_COMPARE_BANK } from '../data/curriculumBank';
-import type { SkillProfile } from '../types';
+import type { AttemptRecord, SkillProfile } from '../types';
 import {
+  analyzeTimingTrajectory,
   computeNextReviewState,
+  computeStablePassCount,
   evaluateBpmCompare,
   evaluateCalibration,
   evaluateDownbeatDrop,
   evaluateSteadyPulse,
+  judgeLiveTap,
 } from './scoring';
 
 function makeBeatGrid(bpm: number, count: number, startSec = 1.0): number[] {
@@ -278,3 +281,84 @@ describe('computeNextReviewState (Dual-Track Spaced Retention)', () => {
     expect(stage1.nextReviewAt).toBe('2026-12-28T12:00:00.000Z');
   });
 });
+
+describe('judgeLiveTap (Real-Time Studio Meter)', () => {
+  it('classifies DJ-1.1 locked/early/late/off_beat cleanly', () => {
+    expect(judgeLiveTap(-12, 'DJ-1.1').grade).toBe('locked');
+    expect(judgeLiveTap(-32, 'DJ-1.1').grade).toBe('early');
+    expect(judgeLiveTap(38, 'DJ-1.1').grade).toBe('late');
+    expect(judgeLiveTap(64, 'DJ-1.1').grade).toBe('off_beat');
+  });
+
+  it('uses wider ±60ms window for DJ-1.2 Launch-the-Drop', () => {
+    expect(judgeLiveTap(22, 'DJ-1.2').grade).toBe('locked');
+    expect(judgeLiveTap(-55, 'DJ-1.2').grade).toBe('early');
+    expect(judgeLiveTap(75, 'DJ-1.2').grade).toBe('off_beat');
+  });
+});
+
+describe('analyzeTimingTrajectory (Zero-Repetition Sample Diagnosis)', () => {
+  it('detects progressive rushing drift (first half locked, second half early)', () => {
+    const insight = analyzeTimingTrajectory([2, -3, 4, -2, -26, -34, -41, -48], '拍');
+    expect(insight.patternCode).toBe('rushing_drift');
+    expect(insight.pinpoint).toContain('第 8 拍');
+  });
+
+  it('detects slow warm-up lock-in (first 3 shaky, tail very steady)', () => {
+    const insight = analyzeTimingTrajectory([-52, 46, -24, 4, -5, 2, -3, 5, -2, 3], '拍');
+    expect(insight.patternCode).toBe('slow_warmup');
+  });
+
+  it('detects correction overshoot zig-zag swings', () => {
+    const insight = analyzeTimingTrajectory([-42, 36, -38, 44, -35, 32], '小节');
+    expect(insight.patternCode).toBe('overshoot_zigzag');
+  });
+
+  it('pinpoints isolated outlier beats when overall groove is steady', () => {
+    const insight = analyzeTimingTrajectory([4, -3, 2, 58, -4, 3, -2, 5], '拍');
+    expect(insight.patternCode).toBe('isolated_spikes');
+    expect(insight.pinpoint).toContain('第 4 拍');
+  });
+
+  it('flags high_jitter instead of steady_locked on high-SD same-side failed runs', () => {
+    const insight = analyzeTimingTrajectory([0, 85, 0, 85, 0, 85, 0, 85], '拍');
+    expect(insight.patternCode).toBe('high_jitter');
+  });
+
+  it('flags systematic_bias instead of isolated_spikes on consistent -85ms early runs', () => {
+    const insight = analyzeTimingTrajectory([-82, -88, -84, -86, -83, -87, -85, -85], '拍');
+    expect(insight.patternCode).toBe('systematic_bias');
+  });
+});
+
+describe('computeStablePassCount (1/3 -> 3/3 Automaticity)', () => {
+  it('counts only formal countedForMastery blind passes and ignores warmup/practice/fails', () => {
+    const base: AttemptRecord = {
+      attemptId: 'a1',
+      skillId: 'DJ-1.1',
+      sessionContext: 'home_focused',
+      countedForMastery: true,
+      lessonStep: 'transfer_test',
+      scaffoldLevel: 'L0_blind',
+      trackId: 'techno-134',
+      isUnseenTrack: true,
+      trackBpm: 134,
+      calibrationId: 'cal-1',
+      startedAt: '2026-12-27T10:00:00.000Z',
+      durationSec: 15,
+      rawEvents: [],
+      metrics: { hitRate: 1, timingSdMs: 12 },
+      passed: true,
+      detectedErrorCodes: [],
+    };
+    const attempts: AttemptRecord[] = [
+      base,
+      { ...base, attemptId: 'a2', lessonStep: 'delayed_review' },
+      { ...base, attemptId: 'a3', lessonStep: 'practice' }, // excluded
+      { ...base, attemptId: 'a4', countedForMastery: false }, // excluded (bluetooth warmup)
+      { ...base, attemptId: 'a5', passed: false }, // excluded
+    ];
+    expect(computeStablePassCount(attempts, 'DJ-1.1')).toBe(2);
+  });
+});
+

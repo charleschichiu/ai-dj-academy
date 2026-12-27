@@ -1,3 +1,4 @@
+import { computeStablePassCount } from '../engine/scoring';
 import type {
   AttemptRecord,
   CalibrationRecord,
@@ -99,8 +100,11 @@ export function mergeArchives(local: ExportArchiveV1, incoming: ExportArchiveV1)
       ((other.status === 'mastered' && base.status !== 'mastered') ||
         other.reviewStage > base.reviewStage);
 
+    const stablePassCount = computeStablePassCount(attempts, id);
+
     return {
       ...(pickOther ? other : base),
+      stablePassCount,
       attemptIds: mergedAttemptIds,
       dominantErrorCodes: dominant,
     };
@@ -137,8 +141,9 @@ export function formatMarkdownSummary(archive: ExportArchiveV1): string {
   ];
 
   for (const s of archive.skills) {
+    const stableCount = s.stablePassCount ?? computeStablePassCount(archive.attempts, s.skillId);
     lines.push(
-      `- **${s.skillId} ${s.name}**：状态 \`${s.status}\`｜支架 \`${s.currentScaffold}\`｜历史练习 \`${s.attemptIds.length}\` 次｜下次复测 \`${s.nextReviewAt ? s.nextReviewAt.slice(0, 10) : '待定'}\``
+      `- **${s.skillId} ${s.name}**：状态 \`${s.status}\`｜稳固度 \`${Math.min(stableCount, 3)}/3\`（累计盲测通过 ${stableCount} 次）｜支架 \`${s.currentScaffold}\`｜历史练习 \`${s.attemptIds.length}\` 次｜下次复测 \`${s.nextReviewAt ? s.nextReviewAt.slice(0, 10) : '待定'}\``
     );
   }
 

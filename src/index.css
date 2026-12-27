@@ -762,6 +762,293 @@ select {
   color: var(--ink-muted);
 }
 
+/* ==================== Live Timing Meter (FB-003) ==================== */
+
+.live-meter {
+  width: 100%;
+  max-width: 460px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-deck);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-meter.blind-mode {
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  border-style: dashed;
+}
+
+.live-meter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.live-grade-badge {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  color: var(--ink-secondary);
+}
+
+.live-grade-badge.ok {
+  background: var(--emerald-dim);
+  color: var(--emerald);
+}
+
+.live-grade-badge.warn {
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+.live-grade-badge.bad {
+  background: var(--vermilion-dim);
+  color: var(--vermilion);
+}
+
+.live-ms-readout {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.live-ms-readout.ok {
+  color: var(--emerald);
+}
+
+.live-ms-readout.warn {
+  color: var(--amber);
+}
+
+.live-ms-readout.bad {
+  color: var(--vermilion);
+}
+
+.live-gauge-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-axis-label {
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.live-gauge-track {
+  position: relative;
+  flex: 1;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.live-zone-ok {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(232, 155, 60, 0.12);
+}
+
+.live-zone-locked {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(52, 199, 123, 0.2);
+}
+
+.live-center-tick {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--ink-muted);
+  opacity: 0.6;
+}
+
+.live-needle {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 6px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+  transition: left 60ms ease-out;
+  background: var(--ink-primary);
+}
+
+.live-needle.ok {
+  background: var(--emerald);
+}
+
+.live-needle.warn {
+  background: var(--amber);
+}
+
+.live-needle.bad {
+  background: var(--vermilion);
+}
+
+.live-history-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.live-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.live-dot.ok {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+.live-dot.warn {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+
+.live-dot.bad {
+  background: var(--vermilion);
+  border-color: var(--vermilion);
+}
+
+/* ==================== Warm-Up Bar & Trajectory Banner ==================== */
+
+.warmup-bar {
+  background: var(--bg-deck);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+}
+
+.warmup-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.trajectory-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pinpoint-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+}
+
+/* ==================== Curriculum Roadmap Drawer (FB-001) ==================== */
+
+.roadmap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.roadmap-phase-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.roadmap-phase-header h3 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-primary);
+}
+
+.roadmap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.roadmap-item {
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.roadmap-item.active {
+  border-color: var(--border-strong);
+}
+
+.roadmap-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.roadmap-item small {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.roadmap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.roadmap-future-row {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.roadmap-future-row .mono {
+  font-size: 12px;
+  color: var(--amber);
+}
+
 @media (max-width: 680px) {
   .studio-topbar {
     padding: 10px 14px;
@@ -774,5 +1061,9 @@ select {
   }
   .phase-rail {
     grid-template-columns: repeat(2, 1fr);
+  }
+  .roadmap-future-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
   }
 }

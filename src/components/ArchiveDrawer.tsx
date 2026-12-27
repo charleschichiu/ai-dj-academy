@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { computeStablePassCount } from '../engine/scoring';
 import { formatMarkdownSummary } from '../storage/db';
 import type { ExportArchiveV1 } from '../types';
 
@@ -12,6 +13,14 @@ export function ArchiveDrawer({ archive, onClose, onImportMerge }: ArchiveDrawer
   const [copyStatus, setCopyStatus] = useState<string>('');
   const [importStatus, setImportStatus] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const handleCopyMarkdown = async () => {
     const md = formatMarkdownSummary(archive);
@@ -53,7 +62,15 @@ export function ArchiveDrawer({ archive, onClose, onImportMerge }: ArchiveDrawer
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="能力档案与本地备份">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="能力档案与本地备份"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="drawer-sheet">
         <div className="panel-header" style={{ marginBottom: 0 }}>
           <div>
@@ -94,26 +111,33 @@ export function ArchiveDrawer({ archive, onClose, onImportMerge }: ArchiveDrawer
               <tr>
                 <th>技能</th>
                 <th>状态</th>
+                <th>稳固度</th>
                 <th>次数</th>
                 <th>下次复测</th>
               </tr>
             </thead>
             <tbody>
-              {archive.skills.map((s) => (
-                <tr key={s.skillId}>
-                  <td>
-                    <span className="mono" style={{ color: 'var(--amber)' }}>
-                      {s.skillId}
-                    </span>{' '}
-                    {s.name.split(' (')[0]}
-                  </td>
-                  <td>
-                    <span className={`status-tag ${s.status}`}>{s.status}</span>
-                  </td>
-                  <td className="mono">{s.attemptIds.length}</td>
-                  <td className="mono">{s.nextReviewAt ? s.nextReviewAt.slice(0, 10) : '—'}</td>
-                </tr>
-              ))}
+              {archive.skills.map((s) => {
+                const stableCount = computeStablePassCount(archive.attempts, s.skillId);
+                return (
+                  <tr key={s.skillId}>
+                    <td>
+                      <span className="mono" style={{ color: 'var(--amber)' }}>
+                        {s.skillId}
+                      </span>{' '}
+                      {s.name.split(' (')[0]}
+                    </td>
+                    <td>
+                      <span className={`status-tag ${s.status}`}>{s.status}</span>
+                    </td>
+                    <td className="mono" style={{ color: stableCount >= 3 ? 'var(--emerald)' : 'var(--ink-secondary)' }}>
+                      {Math.min(stableCount, 3)}/3
+                    </td>
+                    <td className="mono">{s.attemptIds.length}</td>
+                    <td className="mono">{s.nextReviewAt ? s.nextReviewAt.slice(0, 10) : '—'}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

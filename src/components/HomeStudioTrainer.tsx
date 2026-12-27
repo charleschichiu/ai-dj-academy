@@ -1,33 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { synthEngine, type PlaybackHandle } from '../audio/synthEngine';
 import { TRACK_CATALOG } from '../data/curriculumBank';
-import { evaluateDownbeatDrop, evaluateSteadyPulse, type EvaluationOutcome } from '../engine/scoring';
+import {
+  computeStablePassCount,
+  evaluateDownbeatDrop,
+  evaluateSteadyPulse,
+  judgeLiveTap,
+  type EvaluationOutcome,
+} from '../engine/scoring';
 import type {
   AttemptRecord,
   CalibrationRecord,
   LessonStepType,
+  LiveTapJudgement,
   RawTelemetryEvent,
   ScaffoldLevel,
   SkillProfile,
   StemMix,
   TrackId,
 } from '../types';
+import { LiveTimingMeter } from './LiveTimingMeter';
 import { TimingScatterPlot } from './TimingScatterPlot';
 
 interface HomeStudioTrainerProps {
   skills: SkillProfile[];
+  attempts: AttemptRecord[];
   calibration: CalibrationRecord | null;
   bluetoothWarmupMode: boolean;
+  stopTrainerRef: React.MutableRefObject<(() => void) | null>;
   onRecordAttempt: (attempt: AttemptRecord) => Promise<void>;
   onOpenCalibration: () => void;
 }
 
 type StageTab = 'brief' | 'practice' | 'corrective' | 'transfer';
+type WarmupPhase = 'idle' | 'pulse' | 'drop' | 'done';
 
 export function HomeStudioTrainer({
   skills,
+  attempts,
   calibration,
   bluetoothWarmupMode,
+  stopTrainerRef,
   onRecordAttempt,
   onOpenCalibration,
 }: HomeStudioTrainerProps) {
@@ -45,12 +58,27 @@ export function HomeStudioTrainer({
   const [totalBars, setTotalBars] = useState(6);
   const [padPressed, setPadPressed] = useState(false);
   const [tapCounter, setTapCounter] = useState(0);
-  const [liveDropStatus, setLiveDropStatus] = useState<string>('');
+  const [latestJudgement, setLatestJudgement] = useState<LiveTapJudgement | null>(null);
+  const [recentJudgements, setRecentJudgements] = useState<LiveTapJudgement[]>([]);
   const [lastOutcome, setLastOutcome] = useState<EvaluationOutcome | null>(null);
+
+  // Pre-Session Rhythm Warm-Up Ritual (FB-002, S-SCI-09 Warm-Up Decrement recovery)
+  const [warmupPhase, setWarmupPhase] = useState<WarmupPhase>('idle');
+  const [warmupSummary, setWarmupSummary] = useState<{
+    pulseHitPct: number;
+    pulseSdMs: number;
+    dropHitPct: number;
+    dropMeanMs: number;
+  } | null>(null);
 
   const handleRef = useRef<PlaybackHandle | null>(null);
   const eventsRef = useRef<RawTelemetryEvent[]>([]);
   const startedIsoRef = useRef<string>('');
+  const warmupTimerRef = useRef<number | null>(null);
+  const warmupPulseStatsRef = useRef<{ pulseHitPct: number; pulseSdMs: number }>({
+    pulseHitPct: 0,
+    pulseSdMs: 0,
+  });
   const runMetaRef = useRef<{
     lessonStep: LessonStepType;
     scaffold: ScaffoldLevel;
@@ -61,30 +89,55 @@ export function HomeStudioTrainer({
 
   const skill11 = skills.find((s) => s.skillId === 'DJ-1.1')!;
   const skill12 = skills.find((s) => s.skillId === 'DJ-1.2')!;
+  const stable11 = computeStablePassCount(attempts, 'DJ-1.1');
+  const stable12 = computeStablePassCount(attempts, 'DJ-1.2');
   const calibratedOffsetMs = calibration?.measuredOffsetMs ?? 0;
   const prereqSatisfied = activeSkill === 'DJ-1.1' || skill11.status === 'mastered';
   const countedForMastery = Boolean(calibration?.isTimingQualified) && !bluetoothWarmupMode && prereqSatisfied;
 
+  const isWarmupRunning = warmupPhase === 'pulse' || warmupPhase === 'drop';
+  const effectiveModeSkill: 'DJ-1.1' | 'DJ-1.2' =
+    warmupPhase === 'pulse' ? 'DJ-1.1' : warmupPhase === 'drop' ? 'DJ-1.2' : activeSkill;
+
   const stopAudio = useCallback(() => {
+    if (warmupTimerRef.current !== null) {
+      window.clearTimeout(warmupTimerRef.current);
+      warmupTimerRef.current = null;
+    }
     synthEngine.stopAll();
     handleRef.current = null;
     setIsPlaying(false);
     setDemoPlaying(null);
     setVisualBeat(0);
     setVisualBar(0);
-    setLiveDropStatus('');
+    setWarmupPhase((prev) => (prev === 'done' ? 'done' : 'idle'));
   }, []);
 
   useEffect(() => {
-    return () => synthEngine.stopAll();
+    stopTrainerRef.current = stopAudio;
+    return () => {
+      stopTrainerRef.current = null;
+    };
+  }, [stopAudio, stopTrainerRef]);
+
+  useEffect(() => {
+    return () => {
+      if (warmupTimerRef.current !== null) {
+        window.clearTimeout(warmupTimerRef.current);
+      }
+      synthEngine.stopAll();
+    };
   }, []);
 
   // Switch active skill resets stage cleanly
   const selectSkill = (id: 'DJ-1.1' | 'DJ-1.2') => {
     stopAudio();
+    setWarmupPhase('idle');
     setActiveSkill(id);
     setStage('brief');
     setLastOutcome(null);
+    setLatestJudgement(null);
+    setRecentJudgements([]);
     setTransferTrack(id === 'DJ-1.2' ? 'dnb-172' : 'techno-134');
   };
 
@@ -96,33 +149,43 @@ export function HomeStudioTrainer({
       setPadPressed(true);
       window.setTimeout(() => setPadPressed(false), 75);
 
-      if (activeSkill === 'DJ-1.1') {
-        if (ensembleAudioOn && stage !== 'transfer') {
+      const startT = handleRef.current.getStartAudioTime();
+      const bpm = handleRef.current.getBpm();
+      const beatDur = 60 / bpm;
+      const barDur = beatDur * 4;
+      const correctedT = tAudio - calibratedOffsetMs / 1000;
+      const isBlindExam = !isWarmupRunning && stage === 'transfer';
+
+      if (effectiveModeSkill === 'DJ-1.1') {
+        if ((isWarmupRunning || (ensembleAudioOn && stage !== 'transfer'))) {
           synthEngine.triggerEnsembleRimshot(0.54);
         }
         eventsRef.current.push({ tAudio, type: 'tap' });
         setTapCounter(eventsRef.current.length);
+
+        if (!isBlindExam) {
+          const nearestBeatIdx = Math.max(0, Math.round((correctedT - startT) / beatDur));
+          const errMs = (correctedT - (startT + nearestBeatIdx * beatDur)) * 1000;
+          const judged = judgeLiveTap(errMs, 'DJ-1.1');
+          setLatestJudgement(judged);
+          setRecentJudgements((prev) => [...prev.slice(-7), judged]);
+        }
       } else {
-        // DJ-1.2: REAL UNQUANTIZED Launch-the-Drop!
+        // DJ-1.2 or Warmup Phase 2: REAL UNQUANTIZED Launch-the-Drop!
         handleRef.current.triggerUnquantizedDrop();
         eventsRef.current.push({ tAudio, type: 'launch_drop' });
         setTapCounter(eventsRef.current.length);
 
-        // Compute error relative to mathematically nearest bar downbeat (handles early triggers >100ms accurately)
-        const startT = handleRef.current.getStartAudioTime();
-        const barDur = (4 * 60) / handleRef.current.getBpm();
-        const correctedT = tAudio - calibratedOffsetMs / 1000;
-        const nearestBarIdx = Math.max(0, Math.round((correctedT - startT) / barDur));
-        const nearestDb = startT + nearestBarIdx * barDur;
-        const correctedErrMs = Math.round((correctedT - nearestDb) * 1000);
-        if (Math.abs(correctedErrMs) <= 60) {
-          setLiveDropStatus(`Drop 咬合！(${correctedErrMs > 0 ? '+' : ''}${correctedErrMs} ms)`);
-        } else {
-          setLiveDropStatus(`Drop 偏位 (${correctedErrMs > 0 ? '+' : ''}${correctedErrMs} ms) — 听听错拍撞车感`);
+        if (!isBlindExam) {
+          const nearestBarIdx = Math.max(0, Math.round((correctedT - startT) / barDur));
+          const errMs = (correctedT - (startT + nearestBarIdx * barDur)) * 1000;
+          const judged = judgeLiveTap(errMs, 'DJ-1.2');
+          setLatestJudgement(judged);
+          setRecentJudgements((prev) => [...prev.slice(-7), judged]);
         }
       }
     },
-    [activeSkill, calibratedOffsetMs, ensembleAudioOn, isPlaying, stage]
+    [calibratedOffsetMs, effectiveModeSkill, ensembleAudioOn, isPlaying, isWarmupRunning, stage]
   );
 
   useEffect(() => {
@@ -137,17 +200,105 @@ export function HomeStudioTrainer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isPlaying, handlePadAction]);
 
-  const startDrill = async (mode: 'practice' | 'corrective' | 'transfer') => {
+  const startWarmupRitual = async () => {
     await synthEngine.unlock();
     stopAudio();
     setLastOutcome(null);
+    setWarmupSummary(null);
+    setLatestJudgement(null);
+    setRecentJudgements([]);
     eventsRef.current = [];
     setTapCounter(0);
-    setLiveDropStatus('');
+    setWarmupPhase('pulse');
+    setTotalBars(9);
+    setIsPlaying(true);
+
+    // Phase 1/2: 9 bars @ 124 BPM (~17.4s: 1 warmup bar + 8 scored bars)
+    const pulseHandle = synthEngine.startTrack({
+      trackId: 'pulse-124',
+      bars: 9,
+      stems: { kick: true, snare: true, hat: true, bass: true, stab: true, downbeatAccent: true },
+      onVisualStep: (info) => {
+        setVisualBeat(info.beatInBar);
+        setVisualBar(info.barIndex);
+      },
+      onComplete: (beatAudioTimes) => {
+        // Clear finished handle immediately so trailing taps during the 650ms gap never leak into Phase 2
+        handleRef.current = null;
+        const tapTimes = eventsRef.current.map((ev) => ev.tAudio);
+        const pulseOutcome = evaluateSteadyPulse({
+          tapAudioTimes: tapTimes,
+          beatAudioTimes,
+          calibratedOffsetMs,
+          countedForMastery: false,
+          warmupBeats: 4,
+        });
+        warmupPulseStatsRef.current = {
+          pulseHitPct: Math.round((pulseOutcome.metrics.hitRate ?? 0) * 100),
+          pulseSdMs: pulseOutcome.metrics.timingSdMs ?? 0,
+        };
+
+        // Seamlessly transition into Phase 2/2: 9 bars @ 134 BPM (~16.1s: 1 warmup bar + 8 scored bars)
+        eventsRef.current = [];
+        setTapCounter(0);
+        setLatestJudgement(null);
+        setRecentJudgements([]);
+        setWarmupPhase('drop');
+        setTotalBars(9);
+
+        warmupTimerRef.current = window.setTimeout(() => {
+          warmupTimerRef.current = null;
+          const dropSpec = TRACK_CATALOG['techno-134'];
+          const dropHandle = synthEngine.startTrack({
+            trackId: 'techno-134',
+            bars: 9,
+            stems: { kick: true, snare: true, hat: true, bass: false, stab: false, downbeatAccent: true },
+            onVisualStep: (info) => {
+              setVisualBeat(info.beatInBar);
+              setVisualBar(info.barIndex);
+            },
+            onComplete: (_beats, downbeatAudioTimes) => {
+              const dropTaps = eventsRef.current.map((ev) => ev.tAudio);
+              const dropOutcome = evaluateDownbeatDrop({
+                triggerAudioTimes: dropTaps,
+                downbeatAudioTimes,
+                beatDurationSec: 60 / dropSpec.bpm,
+                calibratedOffsetMs,
+                countedForMastery: false,
+                warmupBars: 1,
+              });
+              setIsPlaying(false);
+              setVisualBeat(0);
+              setVisualBar(0);
+              handleRef.current = null;
+              setWarmupPhase('done');
+              setWarmupSummary({
+                ...warmupPulseStatsRef.current,
+                dropHitPct: Math.round((dropOutcome.metrics.hitRate ?? 0) * 100),
+                dropMeanMs: Math.round(dropOutcome.metrics.meanAsynchronyMs ?? 0),
+              });
+            },
+          });
+          handleRef.current = dropHandle;
+        }, 650);
+      },
+    });
+    handleRef.current = pulseHandle;
+  };
+
+  const startDrill = async (mode: 'practice' | 'corrective' | 'transfer') => {
+    await synthEngine.unlock();
+    stopAudio();
+    setWarmupPhase('idle');
+    setLastOutcome(null);
+    setLatestJudgement(null);
+    setRecentJudgements([]);
+    eventsRef.current = [];
+    setTapCounter(0);
     startedIsoRef.current = new Date().toISOString();
 
     let trackId: TrackId = 'pulse-124';
-    let bars = activeSkill === 'DJ-1.1' ? 6 : 6; // DJ-1.1: 24 beats (4 warmup + 20 scored); DJ-1.2: 6 bars (1 warmup + 5 scored) or 9 bars in transfer
+    let bars = 6;
     let scaffold: ScaffoldLevel = practiceScaffold;
     let lessonStep: LessonStepType = practiceScaffold === 'L3_full' ? 'guided' : 'practice';
     let isUnseen = false;
@@ -167,7 +318,7 @@ export function HomeStudioTrainer({
           : { kick: true, snare: true, hat: false, bass: true, stab: false, downbeatAccent: true };
     } else if (mode === 'transfer') {
       trackId = transferTrack;
-      bars = activeSkill === 'DJ-1.1' ? 8 : 9; // 32 beats (4 warmup + 28 scored) or 9 bars (1 warmup + 8 scored)
+      bars = activeSkill === 'DJ-1.1' ? 8 : 9;
       scaffold = 'L0_blind';
       lessonStep = 'transfer_test';
       isUnseen = true;
@@ -262,7 +413,38 @@ export function HomeStudioTrainer({
     }
   };
 
-  const showVisualLeds = stage !== 'transfer';
+  const showVisualLeds = isWarmupRunning || stage !== 'transfer';
+
+  const getMeanColorClass = (meanMs: number | undefined, sampleCount: number): 'ok' | 'warn' | 'bad' => {
+    if (sampleCount === 0 || meanMs === undefined) return 'bad';
+    const abs = Math.abs(meanMs);
+    if (abs <= 25) return 'ok';
+    if (abs <= 40) return 'warn';
+    return 'bad';
+  };
+
+  const getSdColorClass = (sdMs: number | undefined, sampleCount: number): 'ok' | 'warn' | 'bad' => {
+    if (sampleCount < 2 || sdMs === undefined) return 'bad';
+    if (sdMs <= 35) return 'ok';
+    if (sdMs <= 45) return 'warn';
+    return 'bad';
+  };
+
+  const getMaxErrColorClass = (maxMs: number | undefined, sampleCount: number): 'ok' | 'warn' | 'bad' => {
+    if (sampleCount === 0 || maxMs === undefined) return 'bad';
+    if (maxMs <= 80) return 'ok';
+    if (maxMs <= 110) return 'warn';
+    return 'bad';
+  };
+
+  const formatSkillBadge = (skill: SkillProfile, stableCount: number, isSecond: boolean) => {
+    if (stableCount >= 3) return '稳固掌握 · 3/3';
+    if (skill.status === 'mastered') return `初步通关 · 稳固 ${stableCount}/3`;
+    if (isSecond) {
+      return skill11.status === 'mastered' ? '已解锁' : '可预演（通 1.1 后认证）';
+    }
+    return skill.attemptIds.length > 0 ? '训练中' : '首测目标';
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -278,6 +460,98 @@ export function HomeStudioTrainer({
         </div>
       )}
 
+      {/* Pre-Session Rhythm Warm-Up Ritual (FB-002, ~35s: 9 bars pulse + 9 bars drop) */}
+      <section className="warmup-bar" aria-label="课前快速节奏热身">
+        <div className="warmup-bar-top">
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 14 }}>课前快速节奏热身（防手生）</strong>
+              <span className="status-tag">约 35 秒 · 8 小节稳拍 + 8 小节第 1 拍 Drop · 不计正式档</span>
+            </div>
+            <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--ink-secondary)' }}>
+              隔天冷启动前先花 35 秒唤醒身体节奏感，有效避免“前两轮手生漂移”（未来高阶混音课也保留此热身仪式）。
+            </p>
+          </div>
+          <div className="row-actions">
+            {isWarmupRunning ? (
+              <button type="button" className="btn btn-ghost" onClick={stopAudio}>
+                中止热身
+              </button>
+            ) : (
+              <button
+                id="btn-start-warmup"
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void startWarmupRitual()}
+              >
+                ▶ {warmupPhase === 'done' ? '再来一轮热身' : '一键开练热身'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isWarmupRunning && (
+          <div className="hardware-stage" style={{ marginTop: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="status-tag mastered">
+                {warmupPhase === 'pulse' ? '热身 1/2 · 稳拍跟敲（124 BPM）' : '热身 2/2 · 第 1 拍放 Drop（134 BPM Techno）'}
+              </span>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                小节 {visualBar}/{totalBars}
+              </span>
+            </div>
+
+            <div className="beat-leds" aria-label="热身节拍灯">
+              {[1, 2, 3, 4].map((b) => (
+                <div
+                  key={b}
+                  className={`beat-led ${b === 1 ? 'downbeat' : ''} ${visualBeat === b ? 'active' : ''}`}
+                >
+                  {b}
+                </div>
+              ))}
+            </div>
+
+            <LiveTimingMeter
+              latest={latestJudgement}
+              recent={recentJudgements}
+              skillId={effectiveModeSkill}
+              isPlaying={isPlaying}
+              hiddenForBlindExam={false}
+            />
+
+            <button
+              type="button"
+              className={`tactile-pad ${warmupPhase === 'drop' ? 'drop-mode' : ''} ${padPressed ? 'pressed' : ''}`}
+              onPointerDown={(e) => handlePadAction(e.timeStamp)}
+            >
+              <span className="tactile-pad-label">
+                {warmupPhase === 'pulse' ? 'TAP BEAT · 每拍轻敲空格' : 'LAUNCH DROP · 每小节第 1 拍按空格'}
+              </span>
+              <span className="tactile-pad-hint mono">
+                {warmupPhase === 'pulse'
+                  ? `前 4 拍听准速度，随后跟着每一拍稳敲（已敲 ${tapCounter} 下）`
+                  : `第 1 小节数清 1-2-3-4，随后每小节第 1 拍放出重低音（已触发 ${tapCounter} 次）`}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {warmupPhase === 'done' && warmupSummary && (
+          <div className="notice-strip emerald" style={{ marginTop: 12 }}>
+            <span>
+              <strong>热身完成，手感已上线！</strong> 稳拍命中 {warmupSummary.pulseHitPct}%（SD{' '}
+              {warmupSummary.pulseSdMs} ms）· 第 1 拍 Drop 命中 {warmupSummary.dropHitPct}%（平均{' '}
+              {warmupSummary.dropMeanMs > 0 ? '+' : ''}
+              {warmupSummary.dropMeanMs} ms）。现在可以直接进入下方主训或盲测冲稳固度！
+            </span>
+            <button type="button" className="btn btn-ghost" onClick={() => setWarmupPhase('idle')}>
+              收起
+            </button>
+          </div>
+        )}
+      </section>
+
       {/* Skill Selector Tabs */}
       <div className="skill-tabs" role="tablist" aria-label="选择居家主线关卡">
         <button
@@ -291,12 +565,12 @@ export function HomeStudioTrainer({
           <div className="skill-tab-top">
             <span className="skill-code">DJ-1.1 · 第一关</span>
             <span className={`status-tag ${skill11.status}`}>
-              {skill11.status === 'mastered' ? '已通关' : skill11.attemptIds.length > 0 ? '训练中' : '首测目标'}
+              {formatSkillBadge(skill11, stable11, false)}
             </span>
           </div>
           <strong>稳定节拍感知与跟拍 (Beat & Pulse)</strong>
           <small style={{ color: 'var(--ink-muted)' }}>
-            909 Rimshot 真实合奏反馈 → 陌生 134 BPM Techno 盲测
+            909 合奏 + 实时节奏标尺 → 陌生 134 BPM Techno 盲测（3 次盲测通过达稳固自动化）
           </small>
         </button>
 
@@ -311,16 +585,12 @@ export function HomeStudioTrainer({
           <div className="skill-tab-top">
             <span className="skill-code">DJ-1.2 · 第二关</span>
             <span className={`status-tag ${skill12.status}`}>
-              {skill12.status === 'mastered'
-                ? '已通关'
-                : skill11.status === 'mastered'
-                  ? '已解锁'
-                  : '可预演（通过 1.1 正式认证）'}
+              {formatSkillBadge(skill12, stable12, true)}
             </span>
           </div>
           <strong>抓第 1 拍 · 单键真实放 Drop (Launch the Drop)</strong>
           <small style={{ color: 'var(--ink-muted)' }}>
-            关闭自动吸附 · 踩准第 1 拍轰出 Techno / 172 BPM DnB 重低音 Drop
+            无自动吸附 · 踩准第 1 拍轰出 Techno / 172 BPM DnB 重低音 Drop
           </small>
         </button>
       </div>
@@ -440,7 +710,7 @@ export function HomeStudioTrainer({
               <span>
                 <strong>最小概念：</strong>
                 {activeSkill === 'DJ-1.1'
-                  ? '不要靠数秒表，把注意力钉在低频最沉的 Kick（底鼓）瞬态上；引导阶段开启 909 合奏音，敲准就能听出融合感。'
+                  ? '不要靠数秒表，把注意力钉在低频最沉的 Kick（底鼓）瞬态上；引导阶段配实时节奏标尺与 909 合奏音，帮你摸清自己偏早还是偏晚。'
                   : '后台已为你架好同速重低音 Drop 轨并关闭自动吸附（Quantize OFF）。默数“1-2-3-4”，每到新小节第 1 拍果断按空格放出 Drop！'}
               </span>
             </div>
@@ -479,18 +749,18 @@ export function HomeStudioTrainer({
                   {stage === 'corrective' && '定向纠错专练（Anchor 110 BPM 降速锚点）'}
                   {stage === 'transfer' &&
                     (activeSkill === 'DJ-1.1'
-                      ? '陌生曲盲测迁移考（视觉节拍灯已关闭 · L0）'
-                      : '陌生曲盲测放 Drop 终考（视觉节拍灯已关闭 · L0）')}
+                      ? '陌生曲盲测迁移考（视觉提示与标尺已关闭 · L0）'
+                      : '陌生曲盲测放 Drop 终考（视觉提示与标尺已关闭 · L0）')}
                 </h2>
                 <p>
                   {stage === 'practice' &&
                     (activeSkill === 'DJ-1.1'
-                      ? '前 4 拍热身听准速度，随后跟着每一拍稳定敲击 空格键 / 大按键（共 6 小节）。'
+                      ? '前 4 拍热身听准速度，随后跟着每一拍稳定敲击空格键（实时标尺会告诉你每次抢/拖了几毫秒）。'
                       : '第 1 小节先数清 1-2-3-4，从第 2 小节起每个「第 1 拍」果断按下空格轰出 Bass Drop！')}
                   {stage === 'corrective' &&
                     '针对检测到的错因切换训练方法：放慢至 110 BPM，支持一键静音高频/军鼓只听底鼓，重塑听觉锚点。'}
                   {stage === 'transfer' &&
-                    '真实 DJ 能力必须在没练过的曲目和无辅助提示下稳定复现。通过本测试即正式通关并排入间隔复测！'}
+                    '首次通过即解锁下一关；累计通过 3 次盲测（建议隔天巩固）即点亮「稳固自动化 3/3」。'}
                 </p>
               </div>
             </div>
@@ -578,21 +848,21 @@ export function HomeStudioTrainer({
               </div>
             )}
 
-            {/* Tactile Hardware Pad */}
+            {/* Tactile Hardware Pad + Live Timing Meter */}
             <div className="hardware-stage">
               <div className="beat-leds" aria-label="小节节拍灯">
                 {[1, 2, 3, 4].map((b) => (
                   <div
                     key={b}
                     className={`beat-led ${b === 1 ? 'downbeat' : ''} ${
-                      showVisualLeds && isPlaying && visualBeat === b ? 'active' : ''
+                      showVisualLeds && isPlaying && !isWarmupRunning && visualBeat === b ? 'active' : ''
                     } ${!showVisualLeds ? 'blind-hidden' : ''}`}
                   >
                     {showVisualLeds ? b : '·'}
                   </div>
                 ))}
                 <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginLeft: 8 }}>
-                  {isPlaying
+                  {isPlaying && !isWarmupRunning
                     ? showVisualLeds
                       ? `小节 ${visualBar}/${totalBars}`
                       : '盲测进行中（已隐藏视觉提示）'
@@ -600,14 +870,22 @@ export function HomeStudioTrainer({
                 </span>
               </div>
 
+              <LiveTimingMeter
+                latest={isWarmupRunning ? null : latestJudgement}
+                recent={isWarmupRunning ? [] : recentJudgements}
+                skillId={activeSkill}
+                isPlaying={isPlaying && !isWarmupRunning}
+                hiddenForBlindExam={stage === 'transfer'}
+              />
+
               <button
                 id="btn-main-pad"
                 type="button"
                 className={`tactile-pad ${activeSkill === 'DJ-1.2' ? 'drop-mode' : ''} ${
-                  padPressed ? 'pressed' : ''
+                  padPressed && !isWarmupRunning ? 'pressed' : ''
                 }`}
                 onPointerDown={(e) => {
-                  if (isPlaying) {
+                  if (isPlaying && !isWarmupRunning) {
                     handlePadAction(e.timeStamp);
                   } else {
                     void startDrill(stage);
@@ -615,7 +893,7 @@ export function HomeStudioTrainer({
                 }}
               >
                 <span className="tactile-pad-label">
-                  {!isPlaying
+                  {!(isPlaying && !isWarmupRunning)
                     ? activeSkill === 'DJ-1.1'
                       ? '▶ 开始跟拍训练'
                       : '▶ 开始：踩第 1 拍放 Drop'
@@ -624,16 +902,16 @@ export function HomeStudioTrainer({
                       : 'LAUNCH DROP · 踩第 1 拍轰出低音'}
                 </span>
                 <span className="tactile-pad-hint mono">
-                  {!isPlaying
+                  {!(isPlaying && !isWarmupRunning)
                     ? '点击开始后，可直接敲击键盘 空格键 (Space) 获得最低输入延迟'
                     : activeSkill === 'DJ-1.1'
                       ? `前 4 拍热身 · 已采集 ${tapCounter} 次敲击`
-                      : liveDropStatus || `第 1 小节数清 1-2-3-4，随后每小节第 1 拍果断按空格（已触发 ${tapCounter} 次）`}
+                      : `第 1 小节数清 1-2-3-4，随后每小节第 1 拍果断按空格（已触发 ${tapCounter} 次）`}
                 </span>
               </button>
 
               <div className="row-actions">
-                {isPlaying ? (
+                {isPlaying && !isWarmupRunning ? (
                   <button type="button" className="btn btn-ghost" onClick={stopAudio}>
                     中止本次练习
                   </button>
@@ -650,8 +928,10 @@ export function HomeStudioTrainer({
               </div>
             </div>
 
-            {/* Step 6-7 Objective Diagnosis & Three-Part Feedback Card */}
-            {lastOutcome && !isPlaying && (
+            {/* Step 6-7 Objective Diagnosis (Unified Traffic-Light Colors + Zero-Repetition Trajectory Diagnosis) */}
+            {lastOutcome && !isPlaying && (() => {
+              const sampleCount = lastOutcome.metrics.perBeatErrorsMs?.length ?? 0;
+              return (
               <div style={{ marginTop: 20 }}>
                 <div className="metrics-grid">
                   <div className="metric-box">
@@ -667,20 +947,20 @@ export function HomeStudioTrainer({
                     </div>
                   </div>
                   <div className="metric-box">
-                    <div className="metric-label">去偏置稳定度 SD (越小越稳)</div>
-                    <div
-                      className={`metric-value ${
-                        (lastOutcome.metrics.timingSdMs ?? 999) <= 35 ? 'ok' : 'bad'
-                      }`}
-                    >
-                      {lastOutcome.metrics.timingSdMs ?? '—'} ms
+                    <div className="metric-label">去偏置稳定度 SD (目标 ≤35ms)</div>
+                    <div className={`metric-value ${getSdColorClass(lastOutcome.metrics.timingSdMs, sampleCount)}`}>
+                      {sampleCount >= 2 ? `${lastOutcome.metrics.timingSdMs} ms` : '—'}
                     </div>
                   </div>
                   <div className="metric-box">
-                    <div className="metric-label">平均抢/拖拍偏移 (Mean)</div>
-                    <div className="metric-value">
-                      {(lastOutcome.metrics.meanAsynchronyMs ?? 0) > 0 ? '+' : ''}
-                      {lastOutcome.metrics.meanAsynchronyMs ?? '—'} ms
+                    <div className="metric-label">平均抢/拖拍偏移 (目标 ±25ms 内)</div>
+                    <div
+                      id="metric-mean-offset"
+                      className={`metric-value ${getMeanColorClass(lastOutcome.metrics.meanAsynchronyMs, sampleCount)}`}
+                    >
+                      {sampleCount > 0
+                        ? `${(lastOutcome.metrics.meanAsynchronyMs ?? 0) > 0 ? '+' : ''}${lastOutcome.metrics.meanAsynchronyMs} ms`
+                        : '—'}
                     </div>
                   </div>
                   {activeSkill === 'DJ-1.2' ? (
@@ -697,12 +977,8 @@ export function HomeStudioTrainer({
                   ) : (
                     <div className="metric-box">
                       <div className="metric-label">最大单拍偏差 (目标 ≤80ms)</div>
-                      <div
-                        className={`metric-value ${
-                          (lastOutcome.metrics.maxErrorMs ?? 999) <= 80 ? 'ok' : 'warn'
-                        }`}
-                      >
-                        {lastOutcome.metrics.maxErrorMs ?? '—'} ms
+                      <div className={`metric-value ${getMaxErrColorClass(lastOutcome.metrics.maxErrorMs, sampleCount)}`}>
+                        {sampleCount > 0 ? `${lastOutcome.metrics.maxErrorMs} ms` : '—'}
                       </div>
                     </div>
                   )}
@@ -717,16 +993,22 @@ export function HomeStudioTrainer({
                 )}
 
                 <div className={`coach-card ${lastOutcome.passed ? 'pass' : 'fail'}`}>
+                  {lastOutcome.feedback.trajectory && (
+                    <div className="trajectory-banner">
+                      <span className={`status-tag ${lastOutcome.passed ? 'mastered' : 'corrective'}`}>
+                        {lastOutcome.passed ? '达标' : '未达标'} · {lastOutcome.feedback.trajectory.headline}
+                      </span>
+                      {lastOutcome.feedback.trajectory.pinpoint && (
+                        <span className="pinpoint-pill mono">{lastOutcome.feedback.trajectory.pinpoint}</span>
+                      )}
+                    </div>
+                  )}
                   <div className="coach-row">
-                    <strong>目标标准 (Feed Up)：</strong>
-                    <span>{lastOutcome.feedback.feedUp}</span>
-                  </div>
-                  <div className="coach-row">
-                    <strong>客观诊断 (Feed Back)：</strong>
+                    <strong>核心诊断：</strong>
                     <span>{lastOutcome.feedback.feedBack}</span>
                   </div>
                   <div className="coach-row">
-                    <strong>下一步行动 (Feed Forward)：</strong>
+                    <strong>怎么改：</strong>
                     <span>{lastOutcome.feedback.feedForward}</span>
                   </div>
 
@@ -749,6 +1031,8 @@ export function HomeStudioTrainer({
                         onClick={() => {
                           setStage('transfer');
                           setLastOutcome(null);
+                          setLatestJudgement(null);
+                          setRecentJudgements([]);
                         }}
                       >
                         进入陌生曲盲测通关考 →
@@ -761,13 +1045,14 @@ export function HomeStudioTrainer({
                         className="btn btn-emerald"
                         onClick={() => selectSkill('DJ-1.2')}
                       >
-                        解锁并进入第二关：DJ-1.2 踩第 1 拍放 Drop →
+                        进入第二关：DJ-1.2 踩第 1 拍放 Drop →
                       </button>
                     )}
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
       </section>
