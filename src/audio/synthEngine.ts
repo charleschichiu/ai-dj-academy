@@ -816,6 +816,147 @@ class StudioSynthEngine {
     return handle;
   }
 
+  /**
+   * Seamless zero-gap A -> B comparison for DJ-1.3 (Drake & Botte 1993 multiple-look contiguous presentation).
+   * Plays `barsPerSide` bars of A immediately followed on the exact next downbeat by `barsPerSide` bars of B.
+   * Supports `soloKick` mode so learners can mute Hi-Hats/Bass/Stabs and verify the raw Kick pulse directly.
+   */
+  public playBpmABSequence(options: {
+    style: 'four_on_floor' | 'techno' | 'dnb_2step';
+    bpmA: number;
+    bpmB: number;
+    hiHatTrap?: boolean;
+    soloKick?: boolean;
+    barsPerSide?: number;
+    onPhase?: (phase: 'A' | 'B' | null) => void;
+  }): PlaybackHandle {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    const { bus, silence } = this.createSessionBus(ctx);
+    const barsPerSide = options.barsPerSide ?? 2;
+    const startA = ctx.currentTime + 0.14;
+    const stepA = 60 / options.bpmA / 4;
+    const stepB = 60 / options.bpmB / 4;
+    const durA = barsPerSide * 16 * stepA;
+    const startB = startA + durA;
+    const durB = barsPerSide * 16 * stepB;
+
+    const scheduleSide = (
+      sideStart: number,
+      secPerStep: number,
+      denseHats: boolean
+    ) => {
+      const totalSteps = barsPerSide * 16;
+      for (let idx = 0; idx < totalSteps; idx++) {
+        const t = sideStart + idx * secPerStep;
+        const stepInBar = idx % 16;
+        const barIdx = Math.floor(idx / 16);
+        const isBeat = stepInBar % 4 === 0;
+        const isDownbeat = stepInBar === 0;
+
+        if (options.style === 'dnb_2step') {
+          if (stepInBar === 0 || stepInBar === 10) {
+            this.scheduleKick(ctx, bus, t, stepInBar === 0 ? 1.0 : 0.85, false);
+          }
+          if (stepInBar === 4 || stepInBar === 12) {
+            this.scheduleSnare(ctx, bus, t, 0.72, true);
+          }
+          if (!options.soloKick) {
+            if (stepInBar === 7 || stepInBar === 9 || stepInBar === 15) {
+              this.scheduleSnare(ctx, bus, t, 0.2, true);
+            }
+            if (denseHats || stepInBar % 2 === 0) {
+              this.scheduleHat(ctx, bus, t, stepInBar === 6 || stepInBar === 14, stepInBar % 4 === 2 ? 0.22 : 0.14);
+            }
+            if (stepInBar === 0) {
+              this.scheduleBassNote(ctx, bus, t, barIdx % 4 === 3 ? 51.91 : 43.65, secPerStep * 7.5, true, 0.42);
+            } else if (stepInBar === 10) {
+              this.scheduleBassNote(ctx, bus, t, 49.0, secPerStep * 5.2, true, 0.36);
+            }
+          }
+        } else if (options.style === 'techno') {
+          if (isBeat) {
+            this.scheduleKick(ctx, bus, t, isDownbeat ? 1.0 : 0.92, true);
+          }
+          if (!options.soloKick) {
+            if (stepInBar === 4 || stepInBar === 12) {
+              this.scheduleSnare(ctx, bus, t, 0.32, false);
+            }
+            if (stepInBar % 4 === 2) {
+              this.scheduleHat(ctx, bus, t, true, 0.24);
+            } else if (denseHats || stepInBar % 2 === 1) {
+              this.scheduleHat(ctx, bus, t, false, denseHats ? 0.2 : 0.11);
+            }
+            if (stepInBar % 2 === 1 || stepInBar === 0) {
+              this.scheduleBassNote(ctx, bus, t, 43.65, secPerStep * 1.4, false, stepInBar === 0 ? 0.34 : 0.3);
+            }
+          }
+        } else {
+          if (isBeat) {
+            this.scheduleKick(ctx, bus, t, isDownbeat ? 1.0 : 0.9, false);
+          }
+          if (!options.soloKick) {
+            if (stepInBar === 4 || stepInBar === 12) {
+              this.scheduleSnare(ctx, bus, t, 0.4, false);
+            }
+            if (stepInBar % 4 === 2) {
+              this.scheduleHat(ctx, bus, t, true, 0.21);
+            } else if (denseHats) {
+              this.scheduleHat(ctx, bus, t, false, 0.2);
+            } else if (stepInBar % 2 === 1) {
+              this.scheduleHat(ctx, bus, t, false, 0.09);
+            }
+            if (stepInBar === 0 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
+              this.scheduleBassNote(ctx, bus, t, 43.65, secPerStep * 2.2, false, 0.34);
+            }
+          }
+        }
+      }
+    };
+
+    scheduleSide(startA, stepA, false);
+    scheduleSide(startB, stepB, Boolean(options.hiHatTrap));
+
+    let stopped = false;
+    const timers: number[] = [];
+    options.onPhase?.('A');
+
+    timers.push(
+      window.setTimeout(() => {
+        if (!stopped) options.onPhase?.('B');
+      }, Math.max(20, (startB - ctx.currentTime) * 1000))
+    );
+
+    timers.push(
+      window.setTimeout(() => {
+        if (!stopped) {
+          stopped = true;
+          silence();
+          options.onPhase?.(null);
+        }
+      }, Math.max(100, (startB + durB - ctx.currentTime + 0.18) * 1000))
+    );
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      timers.forEach((id) => window.clearTimeout(id));
+      silence();
+      options.onPhase?.(null);
+    };
+
+    this.activeStopFn = stop;
+    return {
+      stop,
+      getBeatAudioTimes: () => [],
+      getDownbeatAudioTimes: () => [],
+      getStartAudioTime: () => startA,
+      getBpm: () => options.bpmA,
+      setStems: () => {},
+      triggerUnquantizedDrop: () => ctx.currentTime,
+    };
+  }
+
   // ==================== Phase 03: DJ-1.4 Phrasing & Section DSP ====================
 
   private scheduleNoiseSweep(ctx: AudioContext, out: AudioNode, startTime: number, durSec: number): void {

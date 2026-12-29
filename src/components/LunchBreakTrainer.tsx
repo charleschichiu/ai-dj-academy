@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { synthEngine } from '../audio/synthEngine';
-import { BPM_COMPARE_BANK, EAR_JUDGE_BANK } from '../data/curriculumBank';
+import {
+  BPM_COMPARE_BANK,
+  BPM_RAMP_BANK,
+  BPM_TRAP_CORRECTIVE_BANK,
+  EAR_JUDGE_BANK,
+} from '../data/curriculumBank';
 import { evaluateBpmCompare, type EvaluationOutcome } from '../engine/scoring';
 import { arePrerequisitesMastered } from '../storage/db';
 import type { AttemptRecord, RawTelemetryEvent, SessionContext, SkillId, SkillProfile } from '../types';
@@ -8,6 +13,7 @@ import { Level1AudioLab } from './Level1AudioLab';
 import { StepSequencerTrainer } from './StepSequencerTrainer';
 
 export type LunchSubMode = 'ear_judge' | 'bpm_compare' | 'dj_1_4' | 'dj_1_5' | 'mp_1_1';
+type BpmStage = 'demo' | 'ramp' | 'exam' | 'corrective';
 
 interface LunchBreakTrainerProps {
   skills: SkillProfile[];
@@ -40,6 +46,11 @@ export function LunchBreakTrainer({
   const [subMode, setSubMode] = useState<LunchSubMode>(bpmOnlyMode ? 'bpm_compare' : initialSubMode);
   const childStopRef = useRef<(() => void) | null>(null);
 
+  const skill13 = skills.find((s) => s.skillId === 'DJ-1.3')!;
+  const skill14 = skills.find((s) => s.skillId === 'DJ-1.4')!;
+  const skill15 = skills.find((s) => s.skillId === 'DJ-1.5')!;
+  const skillMp = skills.find((s) => s.skillId === 'MP-1.1')!;
+
   // Ear Judge state (5 quick Bluetooth-safe questions)
   const [ejIdx, setEjIdx] = useState(0);
   const [ejPlaying, setEjPlaying] = useState(false);
@@ -47,26 +58,29 @@ export function LunchBreakTrainer({
   const [ejScore, setEjScore] = useState(0);
   const [ejFinished, setEjFinished] = useState(false);
 
-  // DJ-1.3 BPM Compare state (10 questions incl. ±2 BPM, shuffled on retry, formally counted!)
+  // DJ-1.3 9-Step 3-Stage state: Demo -> Guided Ramp (6) -> Blind Exam (10) + Corrective (4)
+  const [bpmStage, setBpmStage] = useState<BpmStage>(() =>
+    skill13.status === 'mastered' ? 'exam' : 'demo'
+  );
+  const [bpmDemoTag, setBpmDemoTag] = useState<string | null>(null);
+  const [bpmDemoPhase, setBpmDemoPhase] = useState<'A' | 'B' | null>(null);
   const [bpmQueue, setBpmQueue] = useState(() => [...BPM_COMPARE_BANK]);
   const [bpmIdx, setBpmIdx] = useState(0);
-  const [bpmPlayingWhich, setBpmPlayingWhich] = useState<'A' | 'B' | null>(null);
+  const [bpmPlayingWhich, setBpmPlayingWhich] = useState<'A' | 'B' | 'AB_A' | 'AB_B' | 'SOLO_A' | 'SOLO_B' | null>(null);
   const [bpmAnswers, setBpmAnswers] = useState<Array<{ questionId: string; choice: 'slower' | 'same' | 'faster' }>>([]);
   const [bpmRevealedChoice, setBpmRevealedChoice] = useState<'slower' | 'same' | 'faster' | null>(null);
   const [bpmOutcome, setBpmOutcome] = useState<EvaluationOutcome | null>(null);
+  const [bpmPracticeSummary, setBpmPracticeSummary] = useState<{ correct: number; total: number; stage: 'ramp' | 'corrective' } | null>(null);
   const [bpmStartedMs, setBpmStartedMs] = useState<number>(() => Date.now());
   const [bpmSubmitting, setBpmSubmitting] = useState(false);
-
-  const skill13 = skills.find((s) => s.skillId === 'DJ-1.3')!;
-  const skill14 = skills.find((s) => s.skillId === 'DJ-1.4')!;
-  const skill15 = skills.find((s) => s.skillId === 'DJ-1.5')!;
-  const skillMp = skills.find((s) => s.skillId === 'MP-1.1')!;
 
   const stopAudio = useCallback(() => {
     childStopRef.current?.();
     synthEngine.stopAll();
     setEjPlaying(false);
     setBpmPlayingWhich(null);
+    setBpmDemoTag(null);
+    setBpmDemoPhase(null);
   }, []);
 
   useEffect(() => {
@@ -116,9 +130,64 @@ export function LunchBreakTrainer({
     setEjFinished(false);
   };
 
-  // ==================== DJ-1.3 BPM Compare Handlers ====================
+  // ==================== DJ-1.3 BPM Compare Handlers (9-Step + Seamless A->B) ====================
+
+  const startBpmStage = (nextStage: BpmStage, shuffleExam = false) => {
+    stopAudio();
+    setBpmStage(nextStage);
+    setBpmIdx(0);
+    setBpmAnswers([]);
+    setBpmRevealedChoice(null);
+    setBpmOutcome(null);
+    setBpmPracticeSummary(null);
+    setBpmStartedMs(Date.now());
+    if (nextStage === 'ramp') {
+      setBpmQueue([...BPM_RAMP_BANK]);
+    } else if (nextStage === 'corrective') {
+      setBpmQueue([...BPM_TRAP_CORRECTIVE_BANK]);
+    } else if (nextStage === 'exam') {
+      setBpmQueue(shuffleExam ? shuffleArray(BPM_COMPARE_BANK) : [...BPM_COMPARE_BANK]);
+    }
+  };
+
+  const playBpmDemo = async (
+    tag: string,
+    opts: { style: 'four_on_floor' | 'techno' | 'dnb_2step'; bpmA: number; bpmB: number; hiHatTrap?: boolean; soloKick?: boolean }
+  ) => {
+    await synthEngine.unlock();
+    stopAudio();
+    setBpmDemoTag(tag);
+    synthEngine.playBpmABSequence({
+      ...opts,
+      barsPerSide: 2,
+      onPhase: (phase) => {
+        setBpmDemoPhase(phase);
+        if (phase === null) setBpmDemoTag(null);
+      },
+    });
+  };
+
+  const playBpmAB = async (soloKick = false) => {
+    if (!currentBpmQ) return;
+    await synthEngine.unlock();
+    stopAudio();
+    synthEngine.playBpmABSequence({
+      style: currentBpmQ.style,
+      bpmA: currentBpmQ.bpmA,
+      bpmB: currentBpmQ.bpmB,
+      hiHatTrap: currentBpmQ.hiHatTrap,
+      soloKick,
+      barsPerSide: 2,
+      onPhase: (phase) => {
+        if (!phase) setBpmPlayingWhich(null);
+        else if (soloKick) setBpmPlayingWhich(phase === 'A' ? 'SOLO_A' : 'SOLO_B');
+        else setBpmPlayingWhich(phase === 'A' ? 'AB_A' : 'AB_B');
+      },
+    });
+  };
 
   const playBpmSide = async (side: 'A' | 'B') => {
+    if (!currentBpmQ) return;
     await synthEngine.unlock();
     stopAudio();
     setBpmPlayingWhich(side);
@@ -134,14 +203,14 @@ export function LunchBreakTrainer({
     synthEngine.startTrack({
       trackId,
       bpmOverride: bpm,
-      bars: 2,
+      bars: 4,
       hiHatDenseOverride,
       onComplete: () => setBpmPlayingWhich(null),
     });
   };
 
   const selectBpmChoice = (choice: 'slower' | 'same' | 'faster') => {
-    if (bpmRevealedChoice) return;
+    if (bpmRevealedChoice || !currentBpmQ) return;
     stopAudio();
     setBpmRevealedChoice(choice);
     setBpmAnswers((prev) => [...prev, { questionId: currentBpmQ.id, choice }]);
@@ -153,6 +222,16 @@ export function LunchBreakTrainer({
     if (bpmIdx + 1 < bpmQueue.length) {
       setBpmIdx((i) => i + 1);
       setBpmRevealedChoice(null);
+      return;
+    }
+
+    // Practice Ramp or Corrective Micro-Drill: show coaching summary without polluting formal exam stats
+    if (bpmStage === 'ramp' || bpmStage === 'corrective') {
+      const correct = bpmQueue.filter((q) => {
+        const ans = bpmAnswers.find((a) => a.questionId === q.id);
+        return ans?.choice === q.correctAnswer;
+      }).length;
+      setBpmPracticeSummary({ correct, total: bpmQueue.length, stage: bpmStage });
       return;
     }
 
@@ -194,13 +273,7 @@ export function LunchBreakTrainer({
   };
 
   const restartBpm = () => {
-    stopAudio();
-    setBpmQueue(shuffleArray(BPM_COMPARE_BANK));
-    setBpmIdx(0);
-    setBpmAnswers([]);
-    setBpmRevealedChoice(null);
-    setBpmOutcome(null);
-    setBpmStartedMs(Date.now());
+    startBpmStage('exam', true);
   };
 
   const activeMode = bpmOnlyMode ? 'bpm_compare' : subMode;
@@ -378,51 +451,239 @@ export function LunchBreakTrainer({
         </section>
       )}
 
-      {/* Sub-mode 2: DJ-1.3 BPM Blind Compare */}
+      {/* Sub-mode 2: DJ-1.3 BPM Blind Compare (9-Step 3-Stage + Seamless A->B) */}
       {activeMode === 'bpm_compare' && (
         <section className="deck-panel">
-          {!bpmOutcome ? (
-            <>
-              <div className="panel-header">
-                <div>
-                  <h2>
-                    DJ-1.3 BPM 盲听对比 · 第 {bpmIdx + 1} / {bpmQueue.length} 题
-                  </h2>
-                  <p>
-                    隐藏所有速度数字：先听 <strong>A 参照轨</strong>，再听 <strong>B 目标轨</strong>，判断 B 的真实速度（注意别被密集 Hi-Hat 骗了！）。
-                  </p>
-                </div>
-                <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  风格：{currentBpmQ.style === 'dnb_2step' ? 'Drum & Bass' : currentBpmQ.style === 'techno' ? 'Techno' : '4/4 Foundation'}
-                </span>
-              </div>
+          <div className="panel-header">
+            <div>
+              <h2>
+                DJ-1.3 BPM 速度盲听对比
+                {bpmStage === 'demo' && ' · ① 示范与破除错觉'}
+                {bpmStage === 'ramp' && ` · ② 阶梯热身（第 ${bpmIdx + 1} / ${bpmQueue.length} 题）`}
+                {bpmStage === 'corrective' && ` · 专项纠错：高频陷阱破冰（第 ${bpmIdx + 1} / ${bpmQueue.length} 题）`}
+                {bpmStage === 'exam' && !bpmOutcome && ` · ③ 正式盲听考（第 ${bpmIdx + 1} / ${bpmQueue.length} 题）`}
+              </h2>
+              <p>
+                {bpmStage === 'demo'
+                  ? '为什么人耳容易把密集踩镲听成“更快”？先听 3 组无缝 A→B 对比，再用“纯底鼓验证”拆穿高频错觉。'
+                  : '优先点「A → B 无缝连播」零间隔切换对比！别听上方嘶嘶的 Hi-Hat，死死咬住底鼓（或 DnB 第 2/4 拍军鼓）的脉冲间隔。'}
+              </p>
+            </div>
+            <div className="row-actions">
+              <span className={`status-tag ${skill13.status}`}>
+                稳固度 {Math.min(skill13.stablePassCount ?? 0, 3)}/3
+              </span>
+            </div>
+          </div>
 
+          <div className="subskill-strip" style={{ marginBottom: 16 }}>
+            <button
+              id="btn-bpm-stage-demo"
+              type="button"
+              className={`subskill-pill ${bpmStage === 'demo' ? 'active' : ''}`}
+              onClick={() => startBpmStage('demo')}
+            >
+              1. 破除错觉示范
+            </button>
+            <button
+              id="btn-bpm-stage-ramp"
+              type="button"
+              className={`subskill-pill ${bpmStage === 'ramp' ? 'active' : ''}`}
+              onClick={() => startBpmStage('ramp')}
+            >
+              2. 阶梯热身 (6 题 · ±10→±4)
+            </button>
+            <button
+              id="btn-bpm-stage-exam"
+              type="button"
+              className={`subskill-pill ${bpmStage === 'exam' ? 'active' : ''}`}
+              onClick={() => startBpmStage('exam', false)}
+            >
+              3. 正式盲听考 (10 题 · ≥90%)
+            </button>
+            {bpmStage === 'corrective' && (
+              <span className="status-tag corrective">专项纠错中</span>
+            )}
+          </div>
+
+          {bpmStage === 'demo' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div className="demo-row">
                 <div className="demo-box">
-                  <h3>A · 参照轨 (Reference)</h3>
-                  <p>先听 2 小节建立点头脉动</p>
+                  <h3>真加速（124 → 134 BPM · +10）</h3>
+                  <p>2 小节 A 无缝切入 2 小节 B，感受底鼓推背感。</p>
                   <button
-                    id="btn-play-bpm-a"
                     type="button"
-                    className={`btn ${bpmPlayingWhich === 'A' ? 'btn-primary' : ''}`}
-                    onClick={() => void playBpmSide('A')}
+                    className={`btn ${bpmDemoTag === 'fast' ? 'btn-primary' : ''}`}
+                    onClick={() =>
+                      void playBpmDemo('fast', { style: 'four_on_floor', bpmA: 124, bpmB: 134 })
+                    }
                   >
-                    {bpmPlayingWhich === 'A' ? '▶ A 轨播放中...' : '▶ 听 A 轨'}
+                    {bpmDemoTag === 'fast' ? `▶ 播放中（${bpmDemoPhase ?? 'A'} 轨）` : '▶ 听 A → B 真加速'}
                   </button>
                 </div>
 
                 <div className="demo-box">
-                  <h3>B · 目标轨 (Target)</h3>
-                  <p>紧接着听 B 轨，感受底鼓快慢</p>
+                  <h3>真减速（136 → 126 BPM · -10）</h3>
+                  <p>无缝切入 B 轨瞬间，感受每拍空间拉宽放松。</p>
                   <button
-                    id="btn-play-bpm-b"
                     type="button"
-                    className={`btn ${bpmPlayingWhich === 'B' ? 'btn-primary' : ''}`}
-                    onClick={() => void playBpmSide('B')}
+                    className={`btn ${bpmDemoTag === 'slow' ? 'btn-primary' : ''}`}
+                    onClick={() =>
+                      void playBpmDemo('slow', { style: 'techno', bpmA: 136, bpmB: 126 })
+                    }
                   >
-                    {bpmPlayingWhich === 'B' ? '▶ B 轨播放中...' : '▶ 听 B 轨'}
+                    {bpmDemoTag === 'slow' ? `▶ 播放中（${bpmDemoPhase ?? 'A'} 轨）` : '▶ 听 A → B 真减速'}
                   </button>
                 </div>
+              </div>
+
+              <div className="demo-box" style={{ borderColor: 'var(--amber)' }}>
+                <h3>⚠️ 高频密度陷阱（同速 130 → 130 BPM + 密集 16 分 Hi-Hat）</h3>
+                <p>
+                  很多新手听到 B 轨高频“嘶嘶嘶”变密就误判为更快。先听完整版，再点右侧<strong>「静音 Hi-Hat 只听底鼓」</strong>亲耳验证两轨完全同速！
+                </p>
+                <div className="row-actions">
+                  <button
+                    id="btn-demo-hihat-trap"
+                    type="button"
+                    className={`btn ${bpmDemoTag === 'trap_full' ? 'btn-primary' : ''}`}
+                    onClick={() =>
+                      void playBpmDemo('trap_full', {
+                        style: 'techno',
+                        bpmA: 130,
+                        bpmB: 130,
+                        hiHatTrap: true,
+                        soloKick: false,
+                      })
+                    }
+                  >
+                    {bpmDemoTag === 'trap_full'
+                      ? `▶ 完整版（${bpmDemoPhase ?? 'A'} 轨）`
+                      : '▶ 听完整版（含高频陷阱）'}
+                  </button>
+                  <button
+                    id="btn-demo-hihat-solo"
+                    type="button"
+                    className={`btn ${bpmDemoTag === 'trap_solo' ? 'btn-emerald' : ''}`}
+                    onClick={() =>
+                      void playBpmDemo('trap_solo', {
+                        style: 'techno',
+                        bpmA: 130,
+                        bpmB: 130,
+                        hiHatTrap: true,
+                        soloKick: true,
+                      })
+                    }
+                  >
+                    {bpmDemoTag === 'trap_solo'
+                      ? `▶ 纯底鼓（${bpmDemoPhase ?? 'A'} 轨）`
+                      : '🎧 静音 Hi-Hat 只听底鼓（验证同速）'}
+                  </button>
+                  {bpmDemoTag && (
+                    <button type="button" className="btn btn-ghost" onClick={stopAudio}>
+                      停止
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="row-actions">
+                <button
+                  id="btn-start-bpm-ramp"
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => startBpmStage('ramp')}
+                >
+                  下一步：进入 6 题阶梯热身（±10 → ±4 BPM） →
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => startBpmStage('exam', false)}
+                >
+                  直接进入正式 10 题盲听考 →
+                </button>
+              </div>
+            </div>
+          ) : bpmPracticeSummary ? (
+            <div className="coach-card pass">
+              <h2 style={{ margin: 0 }}>
+                {bpmPracticeSummary.stage === 'corrective' ? '高频陷阱专项破冰完成' : '阶梯热身完成'}：
+                {bpmPracticeSummary.correct} / {bpmPracticeSummary.total} 题正确
+              </h2>
+              <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>
+                耳朵已经校准到“只盯底鼓/2-4 拍军鼓、屏蔽高频踩镲”的状态！现在直接用「A → B 无缝连播」拿下正式 10 题盲听考（不降标，≥ 90% 通关）。
+              </p>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-emerald"
+                  onClick={() => startBpmStage('exam', false)}
+                >
+                  立即挑战：正式 10 题盲听考 (DJ-1.3) →
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => startBpmStage(bpmPracticeSummary.stage)}
+                >
+                  再练一遍本组热身
+                </button>
+              </div>
+            </div>
+          ) : !bpmOutcome ? (
+            <>
+              <div className="notice-strip" style={{ marginBottom: 14 }}>
+                <span className="mono">
+                  风格：{currentBpmQ.style === 'dnb_2step' ? 'Drum & Bass（盯紧 2/4 拍 Snare）' : currentBpmQ.style === 'techno' ? 'Techno（盯紧 4/4 底鼓 Kick）' : '4/4 Foundation（盯紧底鼓 Kick）'}
+                </span>
+                {bpmPlayingWhich && (
+                  <span className="mono" style={{ color: 'var(--amber)', fontWeight: 700 }}>
+                    {bpmPlayingWhich === 'AB_A' && '▶ 正在播 A 参照轨（即将无缝切入 B）...'}
+                    {bpmPlayingWhich === 'AB_B' && '▶ 已无缝切入 B 目标轨（感受快/慢）!'}
+                    {bpmPlayingWhich === 'SOLO_A' && '🎧 纯底鼓核验 · A 轨'}
+                    {bpmPlayingWhich === 'SOLO_B' && '🎧 纯底鼓核验 · B 轨'}
+                    {bpmPlayingWhich === 'A' && '▶ 单听 A 轨（4 小节）...'}
+                    {bpmPlayingWhich === 'B' && '▶ 单听 B 轨（4 小节）...'}
+                  </span>
+                )}
+              </div>
+
+              <div className="row-actions" style={{ marginBottom: 14 }}>
+                <button
+                  id="btn-play-bpm-ab"
+                  type="button"
+                  className={`btn ${bpmPlayingWhich === 'AB_A' || bpmPlayingWhich === 'AB_B' ? 'btn-emerald' : 'btn-primary'}`}
+                  onClick={() => void playBpmAB(false)}
+                >
+                  {bpmPlayingWhich === 'AB_A'
+                    ? '▶ A → B 连播中（当前：A 参照轨）'
+                    : bpmPlayingWhich === 'AB_B'
+                      ? '▶ A → B 连播中（当前：B 目标轨！）'
+                      : '▶ A → B 无缝连播对比（零间隔 · 推荐）'}
+                </button>
+                <button
+                  id="btn-play-bpm-a"
+                  type="button"
+                  className={`btn ${bpmPlayingWhich === 'A' ? 'btn-primary' : ''}`}
+                  onClick={() => void playBpmSide('A')}
+                >
+                  {bpmPlayingWhich === 'A' ? '▶ A 轨播放中...' : '单听 A（4 小节）'}
+                </button>
+                <button
+                  id="btn-play-bpm-b"
+                  type="button"
+                  className={`btn ${bpmPlayingWhich === 'B' ? 'btn-primary' : ''}`}
+                  onClick={() => void playBpmSide('B')}
+                >
+                  {bpmPlayingWhich === 'B' ? '▶ B 轨播放中...' : '单听 B（4 小节）'}
+                </button>
+                {bpmPlayingWhich && (
+                  <button type="button" className="btn btn-ghost" onClick={stopAudio}>
+                    停止
+                  </button>
+                )}
               </div>
 
               <div className="choice-list">
@@ -468,13 +729,27 @@ export function LunchBreakTrainer({
                   </div>
                   <div className="row-actions">
                     <button
+                      id="btn-verify-solo-kick"
+                      type="button"
+                      className={`btn ${bpmPlayingWhich === 'SOLO_A' || bpmPlayingWhich === 'SOLO_B' ? 'btn-emerald' : ''}`}
+                      onClick={() => void playBpmAB(true)}
+                    >
+                      {bpmPlayingWhich === 'SOLO_A' || bpmPlayingWhich === 'SOLO_B'
+                        ? `🎧 纯底鼓核验中（${bpmPlayingWhich === 'SOLO_A' ? 'A' : 'B'} 轨）`
+                        : '🎧 静音 Hi-Hat，纯底鼓 A→B 核验'}
+                    </button>
+                    <button
                       id="btn-next-bpm"
                       type="button"
                       className="btn btn-primary"
                       disabled={bpmSubmitting}
                       onClick={() => void nextBpmQ()}
                     >
-                      {bpmIdx + 1 < bpmQueue.length ? '下一题 →' : '提交并计入 DJ-1.3 能力档案'}
+                      {bpmIdx + 1 < bpmQueue.length
+                        ? '下一题 →'
+                        : bpmStage === 'exam'
+                          ? '提交并计入 DJ-1.3 能力档案'
+                          : '查看本组热身总结'}
                     </button>
                   </div>
                 </div>
@@ -491,7 +766,7 @@ export function LunchBreakTrainer({
                 </div>
                 <div className="metric-box">
                   <div className="metric-label">答对题数</div>
-                  <div className="metric-value ok">
+                  <div className={`metric-value ${bpmOutcome.passed ? 'ok' : 'bad'}`}>
                     {bpmOutcome.metrics.correctItems} / {bpmOutcome.metrics.totalItems}
                   </div>
                 </div>
@@ -507,8 +782,28 @@ export function LunchBreakTrainer({
                   <span>{bpmOutcome.feedback.feedForward}</span>
                 </div>
                 <div className="row-actions">
-                  <button type="button" className="btn btn-primary" onClick={restartBpm}>
-                    洗牌再挑战一轮 DJ-1.3
+                  {!bpmOutcome.passed && bpmOutcome.detectedErrorCodes.includes('HIHAT_DENSITY_ILLUSION') && (
+                    <button
+                      id="btn-bpm-corrective-trap"
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => startBpmStage('corrective')}
+                    >
+                      启动「高频陷阱专项破冰」（4 题 · 含纯底鼓核验）
+                    </button>
+                  )}
+                  {!bpmOutcome.passed && !bpmOutcome.detectedErrorCodes.includes('HIHAT_DENSITY_ILLUSION') && (
+                    <button
+                      id="btn-bpm-corrective-ramp"
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => startBpmStage('ramp')}
+                    >
+                      启动「阶梯方向锚定」（±10 → ±4 BPM · 6 题）
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-ghost" onClick={restartBpm}>
+                    洗牌重考正式 10 题 DJ-1.3
                   </button>
                   {bpmOutcome.passed && onNavigateSkill && (
                     <button type="button" className="btn btn-emerald" onClick={() => onNavigateSkill('DJ-1.4')}>

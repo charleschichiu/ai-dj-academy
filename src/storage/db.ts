@@ -1,4 +1,4 @@
-import { computeStablePassCount } from '../engine/scoring';
+import { computeNextReviewState, computeStablePassCount } from '../engine/scoring';
 import type {
   AttemptRecord,
   CalibrationRecord,
@@ -206,13 +206,83 @@ export function createEmptyArchive(): ExportArchiveV1 {
 }
 
 /**
+ * Retroactively credits legitimate Bluetooth-immune B-tier passes (`calibrationId === 'bluetooth_immune'`)
+ * that were recorded with `countedForMastery: false` on a second device before prerequisites were synced.
+ * STRICT ANTI-CHEAT GUARD: NEVER credits A-tier timing skills or non-bluetooth_immune attempts, and NEVER deletes failures.
+ */
+function reconcileDeferredBTierPasses(
+  skillsInput: SkillProfile[],
+  attemptsInput: AttemptRecord[]
+): { skills: SkillProfile[]; attempts: AttemptRecord[] } {
+  let currentSkills = applySkillUnlockDag(skillsInput);
+  let currentAttempts = [...attemptsInput];
+
+  for (let iter = 0; iter < 3; iter++) {
+    let changed = false;
+    const skillMap = new Map(currentSkills.map((s) => [s.skillId, s]));
+
+    currentAttempts = currentAttempts.map((a) => {
+      if (a.countedForMastery || !a.passed || a.calibrationId !== 'bluetooth_immune') return a;
+      const skill = skillMap.get(a.skillId);
+      if (!skill || skill.tier !== 'B_bluetooth_safe') return a;
+      if (!arePrerequisitesMastered(currentSkills, a.skillId)) return a;
+      changed = true;
+      return { ...a, countedForMastery: true };
+    });
+
+    currentSkills = currentSkills.map((skill) => {
+      const nextStableCount = computeStablePassCount(currentAttempts, skill.skillId);
+      if (
+        skill.tier === 'B_bluetooth_safe' &&
+        nextStableCount > 0 &&
+        skill.status !== 'mastered' &&
+        skill.status !== 'review_due' &&
+        arePrerequisitesMastered(currentSkills, skill.skillId)
+      ) {
+        const creditedPasses = currentAttempts.filter(
+          (a) =>
+            a.skillId === skill.skillId &&
+            a.countedForMastery &&
+            a.passed &&
+            a.calibrationId === 'bluetooth_immune'
+        );
+        const latestPass = creditedPasses[creditedPasses.length - 1];
+        const passDate = latestPass ? new Date(latestPass.startedAt) : new Date();
+        const promoted = computeNextReviewState(skill, true, Number.isNaN(passDate.getTime()) ? new Date() : passDate);
+        changed = true;
+        return {
+          ...skill,
+          ...promoted,
+          currentScaffold: 'L0_blind' as const,
+          stablePassCount: nextStableCount,
+        };
+      }
+      if (nextStableCount !== skill.stablePassCount) {
+        changed = true;
+        return { ...skill, stablePassCount: nextStableCount };
+      }
+      return skill;
+    });
+
+    const unlocked = applySkillUnlockDag(currentSkills);
+    if (unlocked.some((s, idx) => s.status !== currentSkills[idx].status)) {
+      changed = true;
+    }
+    currentSkills = unlocked;
+    if (!changed) break;
+  }
+
+  return { skills: currentSkills, attempts: currentAttempts };
+}
+
+/**
  * Backward-compatible migration & normalization for v0.2.0/v0.2.1 Schema 1.1 archives.
  * NEVER deletes or overwrites historical attempts or calibrations.
  */
 export function normalizeArchive(raw: ExportArchiveV1): ExportArchiveV1 {
   const initialMap = new Map(createInitialSkills().map((s) => [s.skillId, s]));
   const existingMap = new Map((raw.skills ?? []).map((s) => [s.skillId, s]));
-  const attempts = Array.isArray(raw.attempts) ? [...raw.attempts] : [];
+  const rawAttempts = Array.isArray(raw.attempts) ? [...raw.attempts] : [];
   const calibrations = Array.isArray(raw.calibrations) ? [...raw.calibrations] : [];
 
   const hydrated: SkillProfile[] = SKILL_ORDER.map((id) => {
@@ -221,12 +291,12 @@ export function normalizeArchive(raw: ExportArchiveV1): ExportArchiveV1 {
     if (!prev) {
       return {
         ...def,
-        attemptIds: attempts.filter((a) => a.skillId === id).map((a) => a.attemptId),
-        stablePassCount: computeStablePassCount(attempts, id),
+        attemptIds: rawAttempts.filter((a) => a.skillId === id).map((a) => a.attemptId),
+        stablePassCount: computeStablePassCount(rawAttempts, id),
       };
     }
     const mergedAttemptIds = Array.from(
-      new Set([...(prev.attemptIds ?? []), ...attempts.filter((a) => a.skillId === id).map((a) => a.attemptId)])
+      new Set([...(prev.attemptIds ?? []), ...rawAttempts.filter((a) => a.skillId === id).map((a) => a.attemptId)])
     );
     return {
       ...def,
@@ -234,19 +304,19 @@ export function normalizeArchive(raw: ExportArchiveV1): ExportArchiveV1 {
       name: def.name,
       tier: def.tier,
       attemptIds: mergedAttemptIds,
-      stablePassCount: computeStablePassCount(attempts, id),
+      stablePassCount: computeStablePassCount(rawAttempts, id),
     };
   });
 
-  const unlocked = applySkillUnlockDag(hydrated);
+  const reconciled = reconcileDeferredBTierPasses(hydrated, rawAttempts);
 
   return {
     schemaVersion: '1.1',
     exportedAt: raw.exportedAt ?? new Date().toISOString(),
     learnerId: 'learner_001',
     calibrations,
-    skills: unlocked,
-    attempts,
+    skills: reconciled.skills,
+    attempts: reconciled.attempts,
   };
 }
 
@@ -263,9 +333,14 @@ export function mergeArchives(local: ExportArchiveV1, incoming: ExportArchiveV1)
 
   const attMap = new Map<string, AttemptRecord>();
   for (const a of [...local.attempts, ...incoming.attempts]) {
-    attMap.set(a.attemptId, a);
+    const existing = attMap.get(a.attemptId);
+    // Preserve credited status if either side already credited the same attemptId
+    attMap.set(
+      a.attemptId,
+      existing && existing.countedForMastery && !a.countedForMastery ? existing : a
+    );
   }
-  const attempts = Array.from(attMap.values()).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const mergedAttempts = Array.from(attMap.values()).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
   const initialMap = new Map(createInitialSkills().map((s) => [s.skillId, s]));
   const localSkillMap = new Map(local.skills.map((s) => [s.skillId, s]));
@@ -279,7 +354,7 @@ export function mergeArchives(local: ExportArchiveV1, incoming: ExportArchiveV1)
       new Set([
         ...(base.attemptIds ?? []),
         ...(other?.attemptIds ?? []),
-        ...attempts.filter((a) => a.skillId === id).map((a) => a.attemptId),
+        ...mergedAttempts.filter((a) => a.skillId === id).map((a) => a.attemptId),
       ])
     );
 
@@ -300,21 +375,21 @@ export function mergeArchives(local: ExportArchiveV1, incoming: ExportArchiveV1)
       ...chosen,
       name: def.name,
       tier: def.tier,
-      stablePassCount: computeStablePassCount(attempts, id),
+      stablePassCount: computeStablePassCount(mergedAttempts, id),
       attemptIds: mergedAttemptIds,
       dominantErrorCodes: dominant,
     };
   });
 
-  const normalizedSkills = applySkillUnlockDag(skills);
+  const reconciled = reconcileDeferredBTierPasses(skills, mergedAttempts);
 
   return {
     schemaVersion: '1.1',
     exportedAt: new Date().toISOString(),
     learnerId: 'learner_001',
     calibrations,
-    skills: normalizedSkills,
-    attempts,
+    skills: reconciled.skills,
+    attempts: reconciled.attempts,
   };
 }
 

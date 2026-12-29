@@ -150,4 +150,65 @@ describe('mergeArchives (Append-Only Idempotent Multi-Device Merge)', () => {
     expect(md).toContain('HIGH_DRIFT_INSTABILITY');
     expect(md).toContain('未通过');
   });
+
+  it('retroactively credits Bluetooth-immune B-tier DJ-1.4 pass and unlocks DJ-2.4 once merged with mastered DJ-1.2', () => {
+    const mac = createEmptyArchive();
+    mac.skills[0].status = 'mastered';
+    mac.skills[0].reviewStage = 1;
+    mac.skills[1].status = 'mastered';
+    mac.skills[1].reviewStage = 2;
+
+    const workPc = createEmptyArchive();
+    const fail14: AttemptRecord = {
+      ...makeAttempt('att-14-fail', 'DJ-1.4', false, '2026-12-29T06:06:00.000Z'),
+      countedForMastery: false,
+      calibrationId: 'bluetooth_immune',
+      metrics: { sectionAccuracy: 0.71, phraseBoundaryHitRate: 0.14 },
+    };
+    const pass14: AttemptRecord = {
+      ...makeAttempt('att-14-pass', 'DJ-1.4', true, '2026-12-29T06:11:00.000Z'),
+      countedForMastery: false,
+      calibrationId: 'bluetooth_immune',
+      metrics: { sectionAccuracy: 1.0, phraseBoundaryHitRate: 1.0 },
+    };
+    workPc.attempts.push(fail14, pass14);
+
+    const merged = mergeArchives(mac, workPc);
+    // Failed history strictly preserved!
+    expect(merged.attempts).toHaveLength(2);
+    expect(merged.attempts.find((a) => a.attemptId === 'att-14-fail')?.passed).toBe(false);
+    expect(merged.attempts.find((a) => a.attemptId === 'att-14-pass')?.countedForMastery).toBe(true);
+    // DJ-1.4 promoted to mastered (1/3) and DJ-2.4 unlocked!
+    const s14 = merged.skills.find((s) => s.skillId === 'DJ-1.4');
+    expect(s14?.status).toBe('mastered');
+    expect(s14?.stablePassCount).toBe(1);
+    expect(merged.skills.find((s) => s.skillId === 'DJ-2.4')?.status).toBe('diagnostic');
+
+    // Idempotent on second merge
+    const mergedAgain = mergeArchives(merged, workPc);
+    expect(mergedAgain.skills.find((s) => s.skillId === 'DJ-1.4')?.reviewStage).toBe(1);
+    expect(mergedAgain.skills.find((s) => s.skillId === 'DJ-1.4')?.stablePassCount).toBe(1);
+  });
+
+  it('NEVER retroactively credits an A-tier timing skill passed under Bluetooth warmup (anti-cheat)', () => {
+    const mac = createEmptyArchive();
+    mac.skills[0].status = 'mastered';
+    mac.skills[0].reviewStage = 1;
+    mac.skills[1].status = 'mastered';
+    mac.skills[1].reviewStage = 2;
+
+    const btDevice = createEmptyArchive();
+    const btTimingAttempt: AttemptRecord = {
+      ...makeAttempt('att-21-bt', 'DJ-2.1', true, '2026-12-29T06:20:00.000Z'),
+      countedForMastery: false,
+      calibrationId: 'cal-bt-high-latency',
+    };
+    btDevice.attempts.push(btTimingAttempt);
+
+    const merged = mergeArchives(mac, btDevice);
+    expect(merged.attempts.find((a) => a.attemptId === 'att-21-bt')?.countedForMastery).toBe(false);
+    expect(merged.skills.find((s) => s.skillId === 'DJ-2.1')?.status).toBe('diagnostic');
+    expect(merged.skills.find((s) => s.skillId === 'DJ-2.1')?.stablePassCount).toBe(0);
+  });
 });
+

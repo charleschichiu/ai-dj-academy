@@ -221,6 +221,110 @@ export const BPM_COMPARE_BANK: BpmCompareQuestion[] = [
   },
 ];
 
+/**
+ * DJ-1.3 Step 2: Progressive L2 Guided Ramp (±10 -> ±8 -> Trap -> ±6 -> ±4 -> DnB Trap)
+ * Implements S-SCI-03 Mastery Scaffolding + S-SCI-12 contiguous comparison ramp before the 10-item blind exam.
+ */
+export const BPM_RAMP_BANK: BpmCompareQuestion[] = [
+  {
+    id: 'ramp-01',
+    bpmA: 120,
+    bpmB: 130,
+    style: 'four_on_floor',
+    hiHatTrap: false,
+    correctAnswer: 'faster',
+    explanation: '大差值热身（+10 BPM）：切入 B 轨瞬间底鼓明显加速，先建立“加快推背感”的听觉记忆。',
+  },
+  {
+    id: 'ramp-02',
+    bpmA: 136,
+    bpmB: 126,
+    style: 'techno',
+    hiHatTrap: false,
+    correctAnswer: 'slower',
+    explanation: '大差值热身（-10 BPM）：切入 B 轨瞬间底鼓明显拉宽，感受“瞬间松下来”的减速感。',
+  },
+  {
+    id: 'ramp-03',
+    bpmA: 128,
+    bpmB: 128,
+    style: 'four_on_floor',
+    hiHatTrap: true,
+    correctAnswer: 'same',
+    explanation: '【热身陷阱题】B 轨虽然加了 16 分高频踩镲，但点一下“静音 Hi-Hat 只听底鼓”就会发现两轨完全同速！',
+  },
+  {
+    id: 'ramp-04',
+    bpmA: 128,
+    bpmB: 134,
+    style: 'techno',
+    hiHatTrap: false,
+    correctAnswer: 'faster',
+    explanation: '中等差值（+6 BPM）：A→B 无缝切换时，跟着点头会发现 B 轨的头点得更急促。',
+  },
+  {
+    id: 'ramp-05',
+    bpmA: 134,
+    bpmB: 130,
+    style: 'techno',
+    hiHatTrap: false,
+    correctAnswer: 'slower',
+    explanation: '实战常见差值（-4 BPM）：不要靠猜，用 A 轨结束时嘴里的节奏惯性直接套进 B 轨第 1 拍！',
+  },
+  {
+    id: 'ramp-06',
+    bpmA: 172,
+    bpmB: 172,
+    style: 'dnb_2step',
+    hiHatTrap: true,
+    correctAnswer: 'same',
+    explanation: '【DnB 高频陷阱】高速 DnB 中只要死死咬住第 2/4 拍 Snare 骨架，高频再碎也能听出速度纹丝不动。',
+  },
+];
+
+/**
+ * DJ-1.3 Targeted Corrective: Hi-Hat Density Illusion Breaker (4 focused A/B items)
+ * Mixes 2 true-same traps with 2 real speed changes so learners cannot game it by always picking "same".
+ */
+export const BPM_TRAP_CORRECTIVE_BANK: BpmCompareQuestion[] = [
+  {
+    id: 'trap-01',
+    bpmA: 130,
+    bpmB: 130,
+    style: 'techno',
+    hiHatTrap: true,
+    correctAnswer: 'same',
+    explanation: '同速 130 BPM！B 轨高频踩镲更密，但底鼓间隔一毫秒都没变。点“静音 Hi-Hat”核对一次。',
+  },
+  {
+    id: 'trap-02',
+    bpmA: 132,
+    bpmB: 126,
+    style: 'techno',
+    hiHatTrap: true,
+    correctAnswer: 'slower',
+    explanation: '反向破冰题！B 轨虽然加了密集 Hi-Hat，但真实底鼓其实从 132 降到了 126 BPM（更慢）——证明高频密度与速度毫无关系！',
+  },
+  {
+    id: 'trap-03',
+    bpmA: 126,
+    bpmB: 126,
+    style: 'four_on_floor',
+    hiHatTrap: true,
+    correctAnswer: 'same',
+    explanation: '同速 126 BPM！忽略上方“嘶嘶”的高频层，只跟着胸口感受到的低频底鼓点头。',
+  },
+  {
+    id: 'trap-04',
+    bpmA: 128,
+    bpmB: 134,
+    style: 'four_on_floor',
+    hiHatTrap: false,
+    correctAnswer: 'faster',
+    explanation: '这次没有高频陷阱，B 轨实打实比 A 轨快 6 BPM——真加速与假密集的听感完全不同。',
+  },
+];
+
 // ==================== Phase 03 Banks ====================
 
 export const SECTION_CLASSIFY_BANK: SectionClassifyQuestion[] = [

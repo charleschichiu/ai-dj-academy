@@ -101,6 +101,13 @@ export function ArchiveDrawer({ archive, onClose, onImportMerge }: ArchiveDrawer
           />
         </div>
 
+        <div className="notice-strip" style={{ fontSize: 12 }}>
+          <span>
+            <strong>双电脑同步提示：</strong>居家 MacBook 与午休电脑本地档案互相独立。
+            在主力电脑点「导出 JSON 备份」，发到另一台电脑点「合并导入多端 JSON」，即可无损合并历史记录，并自动追认你在午休端完成的蓝牙安全 B 档通关（如 DJ-1.4 / 1.5）。
+          </span>
+        </div>
+
         {copyStatus && <div className="notice-strip emerald">{copyStatus}</div>}
         {importStatus && <div className="notice-strip amber">{importStatus}</div>}
 
