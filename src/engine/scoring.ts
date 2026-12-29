@@ -1425,7 +1425,7 @@ export function evaluateStepSequencer(params: {
               : 'Techno 需在 1/5/9/13 格放底鼓并至少使用 2 种不同力度层次。',
       feedForward: passed
         ? '已完成制作分支首课 MP-1.1！继续自由玩鼓机尝试 Swing 律动，或回到 DJ 主线推进 Level 2。'
-        : '点击鼓组格子可循环切换「关 → 轻(Ghost) → 标准 → 重音」，试着把 DnB 第二下底鼓挪到第 11 格感受律动变化。',
+        : '建议先回到「5 课从零学鼓机」用画笔工具（标准 / 重音 ! / Ghost 轻敲 g）复习力度与 2-Step 第 11 格切分底鼓，再回来挑战！',
     },
   };
 }

@@ -1345,6 +1345,22 @@ class StudioSynthEngine {
 
   // ==================== Phase 03: MP-1.1 16-Step Drum Machine Loop ====================
 
+  /**
+   * Instant one-shot drum audition for MP-1.1 pad buttons and velocity brush clicks.
+   * Plays directly through masterGain without stopping an active sequencer loop.
+   */
+  public playSequencerHit(row: 0 | 1 | 2 | 3, velocity: StepVelocity = 2, isDnb = false): void {
+    if (velocity === 0) return;
+    const ctx = this.ensureContext();
+    const out = this.masterGain ?? ctx.destination;
+    const t = ctx.currentTime + 0.005;
+    const scale = velocity === 1 ? 0.24 : velocity === 2 ? 0.72 : 1.0;
+    if (row === 0) this.scheduleKick(ctx, out, t, scale, !isDnb);
+    else if (row === 1) this.scheduleSnare(ctx, out, t, scale * 0.72, isDnb);
+    else if (row === 2) this.scheduleHat(ctx, out, t, false, scale * 0.24);
+    else this.scheduleHat(ctx, out, t, true, scale * 0.27);
+  }
+
   public startSequencerLoop(params: {
     getGrid: () => StepVelocity[][];
     getBpm: () => number;
