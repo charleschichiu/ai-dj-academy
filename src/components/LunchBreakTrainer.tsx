@@ -20,6 +20,7 @@ interface LunchBreakTrainerProps {
   initialSubMode?: LunchSubMode;
   bpmOnlyMode?: boolean;
   sessionContextOverride?: SessionContext;
+  modalOpen?: boolean;
   stopSignalRef?: React.MutableRefObject<(() => void) | null>;
   onRecordAttempt: (attempt: AttemptRecord) => Promise<void>;
   onNavigateSkill?: (target: SkillId) => void;
@@ -39,6 +40,7 @@ export function LunchBreakTrainer({
   initialSubMode = 'ear_judge',
   bpmOnlyMode = false,
   sessionContextOverride = 'lunch_quick',
+  modalOpen = false,
   stopSignalRef,
   onRecordAttempt,
   onNavigateSkill,
@@ -358,7 +360,7 @@ export function LunchBreakTrainer({
               }}
             >
               <span className="pill-dot" />
-              MP-1.1 16-Step 鼓机
+              MP-1.1a 基础鼓机
             </button>
           </div>
         </>
@@ -848,6 +850,7 @@ export function LunchBreakTrainer({
           skillProfile={skillMp}
           prereqSatisfied={arePrerequisitesMastered(skills, 'MP-1.1')}
           sessionContext={sessionContextOverride}
+          modalOpen={modalOpen}
           stopSignalRef={childStopRef}
           onRecordAttempt={onRecordAttempt}
         />

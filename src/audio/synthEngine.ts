@@ -1364,16 +1364,22 @@ class StudioSynthEngine {
   public startSequencerLoop(params: {
     getGrid: () => StepVelocity[][];
     getBpm: () => number;
-    getSwingPct: () => number;
+    getSwingPct?: () => number;
+    getClickEnabled?: () => boolean;
     onStep: (stepIndex: number) => void;
-  }): () => void {
+  }): {
+    stop: () => void;
+    getNearestStep: (opts: { eventTimeStampMs?: number; calibratedOffsetMs?: number; stepCount: 8 | 16 }) => number;
+  } {
     this.stopAll();
     const ctx = this.ensureContext();
     const { bus, silence } = this.createSessionBus(ctx);
     let step = 0;
     let nextTime = ctx.currentTime + 0.08;
+    let lastSecPerStep = 60 / Math.max(80, Math.min(200, params.getBpm())) / 4;
     let stopped = false;
     const timers: number[] = [];
+    const recentSteps: Array<{ step: number; time: number }> = [];
 
     const velScale = (v: StepVelocity): number => (v === 1 ? 0.24 : v === 2 ? 0.72 : v === 3 ? 1.0 : 0);
 
@@ -1381,7 +1387,9 @@ class StudioSynthEngine {
       if (stopped) return;
       const bpm = Math.max(80, Math.min(200, params.getBpm()));
       const secPerStep = 60 / bpm / 4;
-      const swingPct = Math.max(0, Math.min(40, params.getSwingPct()));
+      lastSecPerStep = secPerStep;
+      const swingPct = Math.max(0, Math.min(40, params.getSwingPct?.() ?? 0));
+      const clickEnabled = params.getClickEnabled?.() ?? false;
       const isDnb = bpm >= 160;
 
       while (nextTime < ctx.currentTime + 0.12) {
@@ -1390,10 +1398,18 @@ class StudioSynthEngine {
         const playT = nextTime + swingDelay;
         const grid = params.getGrid();
 
+        recentSteps.push({ step: s, time: playT });
+        if (recentSteps.length > 36) recentSteps.shift();
+
         const k = grid[0]?.[s] ?? 0;
         const sn = grid[1]?.[s] ?? 0;
         const ch = grid[2]?.[s] ?? 0;
         const oh = grid[3]?.[s] ?? 0;
+
+        if (clickEnabled && s % 4 === 0) {
+          if (s === 0) this.scheduleDownbeatAccent(ctx, bus, playT);
+          else this.scheduleRimshot(ctx, bus, playT, 0.24);
+        }
 
         if (k > 0) this.scheduleKick(ctx, bus, playT, velScale(k), !isDnb);
         if (sn > 0) this.scheduleSnare(ctx, bus, playT, velScale(sn) * 0.72, isDnb);
@@ -1418,8 +1434,35 @@ class StudioSynthEngine {
       timers.forEach((id) => window.clearTimeout(id));
       silence();
     };
+
+    const getNearestStep = (opts: {
+      eventTimeStampMs?: number;
+      calibratedOffsetMs?: number;
+      stepCount: 8 | 16;
+    }): number => {
+      const tAudio = this.eventTimeToAudioTime(opts.eventTimeStampMs) - (opts.calibratedOffsetMs ?? 0) / 1000;
+      const candidates = [...recentSteps];
+      // Project 2 steps ahead in case tap lands right at lookahead horizon
+      const last = recentSteps[recentSteps.length - 1];
+      if (last) {
+        candidates.push({ step: (last.step + 1) % 16, time: last.time + lastSecPerStep });
+        candidates.push({ step: (last.step + 2) % 16, time: last.time + lastSecPerStep * 2 });
+      }
+      let bestStep = 0;
+      let bestDist = Infinity;
+      for (const item of candidates) {
+        if (opts.stepCount === 8 && item.step % 2 !== 0) continue;
+        const dist = Math.abs(item.time - tAudio);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestStep = item.step;
+        }
+      }
+      return bestStep;
+    };
+
     this.activeStopFn = stop;
-    return stop;
+    return { stop, getNearestStep };
   }
 }
 

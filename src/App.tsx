@@ -376,6 +376,7 @@ export default function App() {
                       ? 'mp_1_1'
                       : 'ear_judge'
             }
+            modalOpen={showRoadmap || showArchive}
             stopSignalRef={stopTrainerRef}
             onRecordAttempt={handleRecordAttempt}
             onNavigateSkill={(id) => navigateToSkill(id)}
@@ -438,7 +439,7 @@ export default function App() {
                   setSelectedSkill('MP-1.1');
                 }}
               >
-                制作彩蛋 · 16-Step 鼓机 (MP-1.1)
+                制作彩蛋 · 基础鼓机 (MP-1.1a)
               </button>
             </div>
 
@@ -562,12 +563,14 @@ export default function App() {
               </>
             )}
 
-            {/* Production Tasting Gate MP-1.1 */}
+            {/* Production Tasting Gate MP-1.1a */}
             {homeChapter === 'MP' && (
               <StepSequencerTrainer
                 skillProfile={getSkill('MP-1.1')}
                 prereqSatisfied={arePrerequisitesMastered(archive.skills, 'MP-1.1')}
                 sessionContext="home_focused"
+                calibratedOffsetMs={latestCalibration?.measuredOffsetMs ?? 0}
+                modalOpen={showRoadmap || showArchive}
                 stopSignalRef={stopTrainerRef}
                 onRecordAttempt={handleRecordAttempt}
               />

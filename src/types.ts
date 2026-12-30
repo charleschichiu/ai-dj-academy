@@ -91,7 +91,9 @@ export type ErrorCode =
   // MP-1.1 Step Sequencer
   | 'SEQ_PATTERN_MISMATCH'
   | 'MISSING_GHOST_OR_VELOCITY'
-  | 'DNB_FOUR_ON_FLOOR_ERROR';
+  | 'DNB_FOUR_ON_FLOOR_ERROR'
+  | 'MISSING_FOUR_ON_FLOOR_KICK'
+  | 'MISSING_COMPANION_LAYER';
 
 export interface CalibrationRecord {
   id: string;
@@ -348,6 +350,18 @@ export interface SequencerChallenge {
   prompt: string;
   reference: SequencerPattern;
   explanation: string;
+}
+
+export interface SingleTrackCompletionChallenge {
+  id: string;
+  title: string;
+  targetRow: 0 | 1 | 2 | 3;
+  stepCount: 8 | 16;
+  bpm: number;
+  prompt: string;
+  hint: string;
+  explanation: string;
+  reference: SequencerPattern;
 }
 
 export interface ExportArchiveV1 {

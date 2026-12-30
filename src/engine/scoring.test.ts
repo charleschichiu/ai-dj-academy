@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { synthesizeTrackPcm } from '../audio/dualDeckEngine';
-import { BPM_COMPARE_BANK, DUAL_DECK_TRACKS } from '../data/curriculumBank';
+import { BPM_COMPARE_BANK, DUAL_DECK_TRACKS, SEQUENCER_COMPLETION_CHALLENGES } from '../data/curriculumBank';
 import type { AttemptRecord, SectionClassifyQuestion, SequencerChallenge, SequencerPattern, SkillProfile, StemDetectQuestion, FreqClashQuestion } from '../types';
 import {
   analyzeTimingTrajectory,
   computeNextReviewState,
   computeStablePassCount,
+  diagnoseSingleRowDiff,
+  evaluateBasicSequencer,
   evaluateBeatmatching,
   evaluateBpmCompare,
   evaluateCalibration,
@@ -616,6 +618,72 @@ describe('Phase 03 Evaluators (DJ-1.4, DJ-1.5, DJ-2.1~2.5, MP-1.1)', () => {
     const fail = evaluateStepSequencer({ challenges: ch, reconstructions: [techno, dnb], technoGroove: techno, dnbGroove: badDnb });
     expect(fail.passed).toBe(false);
     expect(fail.detectedErrorCodes).toContain('DNB_FOUR_ON_FLOOR_ERROR');
+  });
+
+  it('MP-1.1a: evaluates 8-step single-track completions and pure binary 4/4 Techno groove (ADR-012)', () => {
+    const perfectCompletions = SEQUENCER_COMPLETION_CHALLENGES.map((c) => c.reference);
+    const pureBinaryTechno: SequencerPattern = [
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // pure binary On/Off kicks (single velocity = 2!)
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // snare companion
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    const pass = evaluateBasicSequencer({
+      challenges: SEQUENCER_COMPLETION_CHALLENGES,
+      completions: perfectCompletions,
+      technoGroove: pureBinaryTechno,
+    });
+    expect(pass.passed).toBe(true);
+    expect(pass.metrics.accuracy).toBe(1);
+    expect(pass.detectedErrorCodes).toEqual([]);
+
+    // Missing beat 3 kick -> MISSING_FOUR_ON_FLOOR_KICK
+    const missingBeat3: SequencerPattern = [
+      [2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    const failKick = evaluateBasicSequencer({
+      challenges: SEQUENCER_COMPLETION_CHALLENGES,
+      completions: perfectCompletions,
+      technoGroove: missingBeat3,
+    });
+    expect(failKick.passed).toBe(false);
+    expect(failKick.detectedErrorCodes).toContain('MISSING_FOUR_ON_FLOOR_KICK');
+
+    // Kick-only (no Snare/Hat companion) -> MISSING_COMPANION_LAYER
+    const kickOnly: SequencerPattern = [
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    const failComp = evaluateBasicSequencer({
+      challenges: SEQUENCER_COMPLETION_CHALLENGES,
+      completions: perfectCompletions,
+      technoGroove: kickOnly,
+    });
+    expect(failComp.passed).toBe(false);
+    expect(failComp.detectedErrorCodes).toContain('MISSING_COMPANION_LAYER');
+
+    // diagnoseSingleRowDiff counts missing & extra cells precisely on 8-step grid
+    const userMissedOneExtraOne: SequencerPattern = [
+      [2, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // missed step 8, extra step 2
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+      [2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0],
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0],
+    ];
+    const diff = diagnoseSingleRowDiff(
+      userMissedOneExtraOne,
+      SEQUENCER_COMPLETION_CHALLENGES[0].reference,
+      0,
+      8
+    );
+    expect(diff.matchedCount).toBe(3);
+    expect(diff.missingCount).toBe(1);
+    expect(diff.extraCount).toBe(1);
+    expect(diff.accuracy).toBe(0.625); // (3 - 0.5) / 4 = 0.625
   });
 
   it('DJ-2.1: flags CUE_LATE_TRANSIENT and LATE_LAUNCH_REACTION when cue and launch are both late', () => {

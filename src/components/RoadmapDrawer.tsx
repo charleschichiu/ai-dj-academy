@@ -107,7 +107,7 @@ export function RoadmapDrawer({ skills, attempts, onClose, onJumpSkill }: Roadma
             {renderSkillCard('DJ-2.3', '手动相位微调锁拍', 'Tier 2 双轨台 · Pitch Bend')}
             {renderSkillCard('DJ-2.4', '推子与 Crossfader 交接', 'Tier 2 双轨台 · 防削波平滑')}
             {renderSkillCard('DJ-2.5', '第一次完整双曲混音大考', 'Level 2 结业里程碑')}
-            {renderSkillCard('MP-1.1', '16-Step 鼓机与律动编程', 'L1 通关认证 · 随时可玩')}
+            {renderSkillCard('MP-1.1', 'MP-1.1a 基础节奏网格与实时敲录', '8→16格 · 纯开关单轨填空 · 随时可玩')}
           </div>
         </div>
 
@@ -127,7 +127,7 @@ export function RoadmapDrawer({ skills, attempts, onClose, onJumpSkill }: Roadma
             </div>
             <div className="roadmap-future-row">
               <span className="mono">Phase 06</span>
-              <span>电子音乐制作完整分支：Amen Break 碎拍切片、减法合成器、贝斯/旋律编排 → 迁移 Ableton Live 完成第一首原创曲</span>
+              <span>电子音乐制作完整分支：MP-1.1b 进阶律动（力度分层 / Swing / 172 BPM 2-Step DnB）、Amen Break 碎拍切片、减法合成器 → 迁移 Ableton Live 完成首支原创曲</span>
             </div>
           </div>
         </div>

@@ -11,6 +11,7 @@ import type {
   SequencerChallenge,
   SequencerPattern,
   SessionContext,
+  SingleTrackCompletionChallenge,
   SkillId,
   SkillProfile,
   StemDetectQuestion,
@@ -1426,6 +1427,111 @@ export function evaluateStepSequencer(params: {
       feedForward: passed
         ? '已完成制作分支首课 MP-1.1！继续自由玩鼓机尝试 Swing 律动，或回到 DJ 主线推进 Level 2。'
         : '建议先回到「5 课从零学鼓机」用画笔工具（标准 / 重音 ! / Ghost 轻敲 g）复习力度与 2-Step 第 11 格切分底鼓，再回来挑战！',
+    },
+  };
+}
+
+export interface SingleRowDiff {
+  accuracy: number;
+  matchedCount: number;
+  targetCount: number;
+  missingCount: number;
+  extraCount: number;
+}
+
+/**
+ * Pure binary On/Off diff for a single target drum row (8-step or 16-step grid).
+ */
+export function diagnoseSingleRowDiff(
+  user: SequencerPattern,
+  ref: SequencerPattern,
+  targetRow: 0 | 1 | 2 | 3,
+  stepCount: 8 | 16 = 8
+): SingleRowDiff {
+  const stride = stepCount === 8 ? 2 : 1;
+  let targetCount = 0;
+  let matchedCount = 0;
+  let missingCount = 0;
+  let extraCount = 0;
+  let score = 0;
+
+  for (let c = 0; c < 16; c += stride) {
+    const u = (user[targetRow]?.[c] ?? 0) > 0;
+    const t = (ref[targetRow]?.[c] ?? 0) > 0;
+    if (t) {
+      targetCount++;
+      if (u) {
+        matchedCount++;
+        score += 1;
+      } else {
+        missingCount++;
+      }
+    } else if (u) {
+      extraCount++;
+      score -= 0.5;
+    }
+  }
+
+  const accuracy = targetCount > 0 ? Math.max(0, Math.min(1, score / targetCount)) : extraCount === 0 ? 1 : 0;
+  return {
+    accuracy: round1(accuracy * 100) / 100,
+    matchedCount,
+    targetCount,
+    missingCount,
+    extraCount,
+  };
+}
+
+/**
+ * MP-1.1a: Zero-Barrier Basic Rhythm Grid & Single-Track Completion (ADR-012 Option A)
+ * - Pure binary On/Off (NO velocity brush, NO Swing, NO 172 BPM 2-Step Ghost Snare).
+ * - Mean accuracy across 3 single-track 8-step completion challenges >= 0.90.
+ * - Valid user-authored 4/4 Techno skeleton: Kicks on Beats 1, 2, 3, 4 (steps 0, 4, 8, 12)
+ *   + at least 1 companion layer hit (Snare, Closed Hat, or Open Hat).
+ */
+export function evaluateBasicSequencer(params: {
+  challenges: SingleTrackCompletionChallenge[];
+  completions: SequencerPattern[];
+  technoGroove: SequencerPattern;
+}): EvaluationOutcome {
+  const diffs = params.challenges.map((ch, idx) =>
+    diagnoseSingleRowDiff(params.completions[idx] ?? [], ch.reference, ch.targetRow, ch.stepCount)
+  );
+  const accuracy = diffs.length > 0 ? round1(mean(diffs.map((d) => d.accuracy)) * 100) / 100 : 0;
+
+  const tKick = params.technoGroove[0] ?? [];
+  const hasFourOnFloor = tKick[0] > 0 && tKick[4] > 0 && tKick[8] > 0 && tKick[12] > 0;
+  const hasCompanion = [1, 2, 3].some((row) => (params.technoGroove[row] ?? []).some((v) => v > 0));
+  const grooveValid = hasFourOnFloor && hasCompanion;
+
+  const errors: ErrorCode[] = [];
+  if (accuracy < 0.9) errors.push('SEQ_PATTERN_MISMATCH');
+  if (!hasFourOnFloor) errors.push('MISSING_FOUR_ON_FLOOR_KICK');
+  if (!hasCompanion) errors.push('MISSING_COMPANION_LAYER');
+
+  const passed = accuracy >= 0.9 && grooveValid;
+
+  return {
+    passed,
+    metrics: {
+      accuracy,
+      grooveValid,
+    },
+    detectedErrorCodes: errors,
+    feedback: {
+      passed,
+      countedForMastery: true,
+      feedUp: '达标线：3 题单轨填空平均 ≥ 90% · 独立搭出 1 段 4/4 Techno 骨架（4 拍底鼓 + 至少 1 层军鼓或踩镲）',
+      feedBack: passed
+        ? '你已经用最直观的方式打通了“听见节奏 → 落到网格”的闭环，以后无论是做歌还是听混音结构都会清晰很多！'
+        : !hasFourOnFloor
+          ? '最后的 4/4 Techno 骨架缺少完整的 4 拍底鼓（第 1、2、3、4 拍起点都要亮起底鼓）。'
+          : !hasCompanion
+            ? '底鼓已经站稳了，但还需要加上至少一层伴奏鼓（比如 2/4 拍军鼓，或者 "&" 反拍开镲）。'
+            : '单轨填空里有几格还没对齐目标鼓点，重点留意每题锁定其余 3 轨后空出的那一排。',
+      feedForward: passed
+        ? 'MP-1.1a 零门槛鼓机通关！可以去「按键实时敲进网格」把玩 16 格节奏，或回到 DJ 主线继续推进 Level 2 双轨混音。'
+        : '回到「2. 单轨填空」逐题听目标示范核对漏点/多点格子，或去「3. 实时敲录」用空格键直接敲出底鼓！',
     },
   };
 }

@@ -1241,10 +1241,16 @@ select {
 
 .seq-grid {
   display: grid;
-  grid-template-columns: 122px repeat(16, minmax(26px, 1fr));
+  grid-template-columns: 126px repeat(16, minmax(26px, 1fr));
   gap: 4px;
   align-items: center;
   min-width: 610px;
+}
+
+.seq-grid.seq-grid-8 {
+  grid-template-columns: 136px repeat(8, minmax(46px, 1fr));
+  gap: 6px;
+  min-width: 520px;
 }
 
 .seq-row-contents {
@@ -1263,6 +1269,12 @@ select {
   letter-spacing: 0.04em;
 }
 
+.seq-beat-group.span-2 {
+  grid-column: span 2;
+  font-size: 11px;
+  padding: 3px 0;
+}
+
 .seq-row-label {
   font-size: 11px;
   color: var(--ink-secondary);
@@ -1274,7 +1286,7 @@ select {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 4px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-deck);
@@ -1289,6 +1301,19 @@ select {
 .seq-row-btn:hover {
   border-color: var(--amber);
   background: var(--amber-dim);
+}
+
+.seq-row-btn.target-row {
+  border-color: var(--amber);
+  background: rgba(232, 155, 60, 0.14);
+}
+
+.seq-row-btn.target-row small {
+  color: var(--amber);
+}
+
+.seq-row-btn.locked-row {
+  opacity: 0.62;
 }
 
 .seq-row-btn small {
@@ -1315,38 +1340,30 @@ select {
 }
 
 .seq-pad {
-  height: 34px;
-  border-radius: 4px;
+  height: 38px;
+  border-radius: 5px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-deck);
   cursor: pointer;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: #0d1013;
-  transition: background 80ms ease, border-color 80ms ease;
+  transition: background 80ms ease, border-color 80ms ease, transform 80ms ease;
+}
+
+.seq-grid-8 .seq-pad {
+  height: 44px;
+  font-size: 14px;
 }
 
 .seq-pad.beat-start {
   border-left: 2px solid var(--border-strong);
 }
 
-.seq-pad.guide-target {
-  border: 1.5px dashed var(--amber);
-  background: rgba(232, 155, 60, 0.11);
-  color: var(--amber);
-}
-
-.seq-pad.guide-target-ghost {
-  border: 1.5px dashed var(--emerald);
-  background: rgba(52, 199, 123, 0.1);
-  color: var(--emerald);
-}
-
-.seq-pad.vel-1 {
-  background: rgba(232, 155, 60, 0.34);
-  color: var(--ink-primary);
-  border-color: rgba(232, 155, 60, 0.6);
+.seq-pad.target-cell:not(.vel-2) {
+  border-color: rgba(232, 155, 60, 0.45);
+  background: rgba(232, 155, 60, 0.05);
 }
 
 .seq-pad.vel-2 {
@@ -1354,24 +1371,79 @@ select {
   border-color: var(--amber);
 }
 
-.seq-pad.vel-3 {
-  background: var(--emerald);
-  border-color: var(--emerald);
+.seq-pad.locked {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.seq-pad.locked.vel-2 {
+  background: rgba(148, 163, 184, 0.55);
+  border-color: rgba(148, 163, 184, 0.7);
+  color: #0d1013;
 }
 
 .seq-pad.playing {
   box-shadow: inset 0 0 0 2px var(--ink-primary);
 }
 
-.brush-bar {
+.seq-pad.tap-flash {
+  box-shadow: 0 0 0 2px var(--emerald);
+  transform: scale(1.04);
+}
+
+.mp-check-strip {
   display: flex;
-  gap: 8px;
   flex-wrap: wrap;
-  align-items: center;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
+  gap: 8px;
+}
+
+.mp-check-pill {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-deck);
+  color: var(--ink-secondary);
+}
+
+.mp-check-pill.done {
+  border-color: rgba(52, 199, 123, 0.6);
+  background: rgba(52, 199, 123, 0.14);
+  color: var(--emerald);
+}
+
+.tap-grid-pad {
+  padding: 10px 18px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.stage-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
   background: var(--bg-chassis);
   border: 1px solid var(--border-hairline);
+}
+
+.stage-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: 0.02em;
+  margin-bottom: 6px;
+}
+
+.btn-amber-active {
+  border-color: var(--amber);
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+.result-card {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-strong);
 }
 
 @media (max-width: 680px) {

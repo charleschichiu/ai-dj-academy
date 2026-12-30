@@ -6,6 +6,7 @@ import type {
   FreqClashQuestion,
   SectionClassifyQuestion,
   SequencerChallenge,
+  SingleTrackCompletionChallenge,
   StemDetectQuestion,
   TrackId,
   TrackSpec,
@@ -505,4 +506,61 @@ export const SEQUENCER_CHALLENGES: SequencerChallenge[] = [
     explanation: 'DnB 绝对不是 4/4 底鼓：第 2 下底鼓挪到第 11 格形成跳跃切分，加上力度极轻的 Ghost Snare 瞬间滚起来。',
   },
 ];
+
+/**
+ * MP-1.1a Single-Track Completion Challenges (ADR-012, Worked-Example Fading):
+ * 8-step pure binary On/Off grid (columns 0,2,4,6,8,10,12,14 = "1 & 2 & 3 & 4 &").
+ * The 3 non-target rows are pre-filled and locked so beginners focus on 1 drum voice at a time.
+ */
+export const SEQUENCER_COMPLETION_CHALLENGES: SingleTrackCompletionChallenge[] = [
+  {
+    id: 'comp-kick',
+    title: '单轨填空 1/3 · 补齐 4 拍底鼓 (Kick)',
+    targetRow: 0,
+    stepCount: 8,
+    bpm: 128,
+    prompt: '军鼓和踩镲已经铺好并锁定。先点「听目标示范」，再在最上面 Kick 那一行补齐每拍 1 下的底鼓心跳！',
+    hint: '提示：4/4 电子乐底鼓正好落在 1、2、3、4 四个整拍起点（不落在 "&" 半拍上）。',
+    explanation: '底鼓稳稳踩住 1、2、3、4 四个主拍，这就是舞池最基础的四拍引擎（Four-on-the-Floor）。',
+    reference: [
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // Kick: 1, 2, 3, 4
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // Snare: 2, 4 (locked)
+      [2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0], // Closed Hat: all 8 (locked)
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0], // Open Hat: & (locked)
+    ],
+  },
+  {
+    id: 'comp-snare',
+    title: '单轨填空 2/3 · 补齐反拍军鼓 (Snare)',
+    targetRow: 1,
+    stepCount: 8,
+    bpm: 130,
+    prompt: '底鼓和踩镲已锁定。听示范里清脆的“哒”声落在哪两拍，在第二行 Snare 补齐它！',
+    hint: '提示：电子乐和流行乐的经典 Backbeat 军鼓落在第 2 拍和第 4 拍（跟点头时的拍手位置一模一样）。',
+    explanation: '2、4 拍军鼓（Backbeat）与 1、3 拍底鼓形成“咚-哒-咚-哒”的对话张力，一听就想点头。',
+    reference: [
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // Kick: locked
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // Snare: 2, 4
+      [2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0], // Closed Hat: locked
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0], // Open Hat: locked
+    ],
+  },
+  {
+    id: 'comp-openhat',
+    title: '单轨填空 3/3 · 补齐反拍开镲 (Open Hat)',
+    targetRow: 3,
+    stepCount: 8,
+    bpm: 134,
+    prompt: '底鼓、军鼓和闭镲已锁定。听示范里躲在底鼓缝隙中的“嘶——”声，在最下面 Open Hat 行点亮它！',
+    hint: '提示：Techno 最迷人的推力来自“咚-嘶-咚-嘶”——Open Hat 全部落在 4 个 "&"（半拍）格子上！',
+    explanation: '每拍之间的 "&" 反拍点亮 Open Hat，瞬间把死板的四拍敲击变成不断向前滚动的 Techno 律动。',
+    reference: [
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // Kick: locked
+      [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // Snare: locked
+      [2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0], // Closed Hat: beats (locked)
+      [0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, 0], // Open Hat: all 4 "&" offbeats
+    ],
+  },
+];
+
 

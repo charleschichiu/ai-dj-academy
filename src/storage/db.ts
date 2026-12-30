@@ -164,7 +164,7 @@ export function createInitialSkills(): SkillProfile[] {
     },
     {
       skillId: 'MP-1.1',
-      name: '步进音序器与风格鼓点编程 (16-Step Drum Machine)',
+      name: '基础节奏网格与单轨鼓点 (MP-1.1a · 8→16 格)',
       tier: 'B_bluetooth_safe',
       status: 'locked',
       currentScaffold: 'L3_full',
