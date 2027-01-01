@@ -1446,6 +1446,118 @@ select {
   border: 1px solid var(--border-strong);
 }
 
+/* Level 2 Guided Step Rail & Interactive Waveform Scrubbing (FB-011) */
+
+.l2-step-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.l2-step-pill {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-chassis);
+  color: var(--ink-muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.l2-step-pill.active {
+  border-color: var(--amber);
+  background: rgba(232, 155, 60, 0.14);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.l2-step-pill.done {
+  border-color: rgba(52, 199, 123, 0.55);
+  background: rgba(52, 199, 123, 0.1);
+  color: var(--emerald);
+}
+
+.waveform-canvas.scrubbable {
+  cursor: ew-resize;
+  touch-action: none;
+  border: 1px solid rgba(232, 155, 60, 0.45);
+}
+
+.scrub-helper-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wave-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.wave-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dot-green,
+.dot-amber,
+.dot-white {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.dot-green {
+  background: var(--emerald);
+}
+
+.dot-amber {
+  background: var(--amber);
+}
+
+.dot-white {
+  background: var(--ink-primary);
+}
+
+.scrub-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.scrub-slider-row input[type='range'] {
+  flex: 1;
+  accent-color: var(--amber);
+}
+
+.cue-live-badge {
+  font-size: 11px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+}
+
+.cue-live-badge.ok {
+  border-color: rgba(52, 199, 123, 0.6);
+  background: rgba(52, 199, 123, 0.12);
+  color: var(--emerald);
+}
+
+.cue-live-badge.warn {
+  border-color: rgba(232, 155, 60, 0.5);
+  background: rgba(232, 155, 60, 0.1);
+  color: var(--amber);
+}
+
 @media (max-width: 680px) {
   .studio-topbar {
     padding: 10px 14px;

@@ -562,6 +562,10 @@ class DualDeckEngine {
   private clipCount = 0;
   private lastClipMs = 0;
   private isClippingNow = false;
+  private demoGain: GainNode | null = null;
+  private demoSources: AudioBufferSourceNode[] = [];
+  private demoTimer: number | null = null;
+  private demoSeq = 0;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -778,7 +782,147 @@ class DualDeckEngine {
     state.isPlaying = false;
   }
 
+  public stopDemo(): void {
+    this.demoSeq += 1;
+    if (this.demoTimer !== null) {
+      window.clearTimeout(this.demoTimer);
+      this.demoTimer = null;
+    }
+    for (const s of this.demoSources) {
+      try {
+        s.stop();
+        s.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }
+    this.demoSources = [];
+    if (this.demoGain) {
+      try {
+        this.demoGain.disconnect();
+      } catch {
+        // Already disconnected
+      }
+      this.demoGain = null;
+    }
+  }
+
+  /**
+   * Plays an isolated 4-bar real-audio "Correct vs Common Mistake" demonstration for Level 2 skills
+   * (CURRICULUM.md §2 Step 2). Routes directly into safetyLimiter so it never contaminates
+   * preLimiterSum RMS/clipping telemetry.
+   */
+  public async playDemoClip(
+    skillId: 'DJ-2.1' | 'DJ-2.2' | 'DJ-2.3' | 'DJ-2.4' | 'DJ-2.5',
+    variant: 'good' | 'bad',
+    onDone?: () => void
+  ): Promise<void> {
+    this.stopAll();
+    const mySeq = this.demoSeq;
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    const bufA = await this.renderTrack(DUAL_DECK_TRACKS['deck-pulse-124']);
+    const bufB = await this.renderTrack(DUAL_DECK_TRACKS['deck-pulse-126']);
+    if (mySeq !== this.demoSeq) return;
+
+    const demoBus = ctx.createGain();
+    demoBus.gain.value = 1.0;
+    demoBus.connect(this.safetyLimiter!);
+    this.demoGain = demoBus;
+
+    const now = ctx.currentTime + 0.04;
+    const barDur124 = bufA.barDurationSec; // ~1.9355s
+    const totalDur = barDur124 * 4;
+    const matchRateB = 124 / 126; // exact 124.0 BPM on deck-pulse-126
+
+    const spawn = (
+      cached: CachedTrackBuffer,
+      startTime: number,
+      offsetRawSec: number,
+      durationSec: number,
+      rate: number,
+      gainNode: GainNode
+    ) => {
+      const src = ctx.createBufferSource();
+      src.buffer = cached.buffer;
+      src.playbackRate.value = rate;
+      src.connect(gainNode);
+      src.start(startTime, Math.max(0, offsetRawSec), Math.max(0.1, durationSec));
+      this.demoSources.push(src);
+    };
+
+    const gA = ctx.createGain();
+    const gB = ctx.createGain();
+    gA.connect(demoBus);
+    gB.connect(demoBus);
+
+    if (skillId === 'DJ-2.1') {
+      // Bar 1: Deck A solo count-in (1-2-3-4); Bar 2 Beat 1: Deck B launches!
+      gA.gain.setValueAtTime(0.75, now);
+      gB.gain.setValueAtTime(0.78, now);
+      spawn(bufA, now, bufA.rawFirstBeatSec, totalDur, 1.0, gA);
+      // Good: Cue locked right on rawFirstBeatSec. Bad: Cue stuck 500ms early in leading silence!
+      const bOffset = variant === 'good' ? bufB.rawFirstBeatSec : bufB.rawFirstBeatSec - 0.5;
+      spawn(bufB, now + barDur124, bOffset, totalDur - barDur124, matchRateB, gB);
+    } else if (skillId === 'DJ-2.2') {
+      // Good: Matched 124 vs 124 BPM stay locked. Bad: 124 vs 129 BPM (+5 BPM) drifts into trainwreck!
+      gA.gain.setValueAtTime(0.72, now);
+      gB.gain.setValueAtTime(0.72, now);
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+      const bRate = variant === 'good' ? matchRateB : 129 / 126;
+      spawn(bufB, now, bufB.rawFirstBeatSec + barDur124 * 2, totalDur, bRate, gB);
+    } else if (skillId === 'DJ-2.3') {
+      // Good: 0ms phase offset. Bad: 85ms constant flam/horse-gallop double beat!
+      gA.gain.setValueAtTime(0.72, now);
+      gB.gain.setValueAtTime(0.72, now);
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+      const phaseLag = variant === 'good' ? 0 : 0.085;
+      spawn(bufB, now + phaseLag, bufB.rawFirstBeatSec + barDur124 * 2, totalDur - phaseLag, matchRateB, gB);
+    } else if (skillId === 'DJ-2.4') {
+      // Good: smooth 4-bar handoff A->B keeping level steady. Bad: double full-boom then abrupt hard cut!
+      if (variant === 'good') {
+        gA.gain.setValueAtTime(0.85, now);
+        gA.gain.linearRampToValueAtTime(0.01, now + totalDur);
+        gB.gain.setValueAtTime(0.01, now);
+        gB.gain.linearRampToValueAtTime(0.85, now + totalDur);
+      } else {
+        gA.gain.setValueAtTime(0.95, now);
+        gA.gain.setValueAtTime(0.95, now + barDur124 * 2 - 0.02);
+        gA.gain.linearRampToValueAtTime(0.0, now + barDur124 * 2);
+        gB.gain.setValueAtTime(0.95, now);
+      }
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+      spawn(bufB, now, bufB.rawFirstBeatSec + barDur124 * 2, totalDur, matchRateB, gB);
+    } else {
+      // DJ-2.5: Full mix good (Bar 1 solo A -> Beat 1 launch B -> smooth blend) vs bad (late + wrong speed)
+      if (variant === 'good') {
+        gA.gain.setValueAtTime(0.85, now);
+        gA.gain.setValueAtTime(0.85, now + barDur124);
+        gA.gain.linearRampToValueAtTime(0.01, now + totalDur);
+        gB.gain.setValueAtTime(0.01, now);
+        gB.gain.setValueAtTime(0.35, now + barDur124);
+        gB.gain.linearRampToValueAtTime(0.85, now + totalDur);
+        spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+        spawn(bufB, now + barDur124, bufB.rawFirstBeatSec, totalDur - barDur124, matchRateB, gB);
+      } else {
+        gA.gain.setValueAtTime(0.88, now);
+        gB.gain.setValueAtTime(0.88, now + barDur124 + 0.18);
+        spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+        spawn(bufB, now + barDur124 + 0.18, bufB.rawFirstBeatSec, totalDur - barDur124 - 0.18, 129 / 126, gB);
+      }
+    }
+
+    this.demoTimer = window.setTimeout(() => {
+      this.stopDemo();
+      onDone?.();
+    }, Math.round((totalDur + 0.15) * 1000));
+  }
+
   public stopAll(): void {
+    this.stopDemo();
     this.stopDeckSource('A');
     this.stopDeckSource('B');
     this.prepAuditionB = false;
@@ -787,6 +931,7 @@ class DualDeckEngine {
 
   public resetClipCounter(): void {
     this.clipCount = 0;
+    this.lastClipMs = 0;
     this.isClippingNow = false;
   }
 
@@ -831,8 +976,25 @@ class DualDeckEngine {
     this.stopDeckSource(deck);
   }
 
-  public triggerCue(deck: DeckKey): number {
+  private auditionPausedSlice(deck: DeckKey, durationSec = 0.1): void {
     const ctx = this.ensureContext();
+    const state = this.decks[deck];
+    if (!state || state.isPlaying) return;
+    this.stopDeckSource(deck);
+    const aud = ctx.createBufferSource();
+    aud.buffer = state.cached.buffer;
+    aud.playbackRate.value = 1.0;
+    aud.connect(this.safetyLimiter!);
+    const rawPos = Math.max(0, Math.min(state.cached.buffer.duration - 0.12, state.trimStartSec + state.playheadSec));
+    aud.start(ctx.currentTime, rawPos, durationSec);
+    state.auditionSource = aud;
+    state.auditionTimer = window.setTimeout(() => {
+      state.auditionSource = null;
+      state.auditionTimer = null;
+    }, Math.round(durationSec * 1000) + 25);
+  }
+
+  public triggerCue(deck: DeckKey): number {
     const state = this.decks[deck];
     if (!state) return 0;
 
@@ -842,20 +1004,9 @@ class DualDeckEngine {
       return state.cuePointSec;
     }
 
-    // Paused: set Cue at current playhead and audition a crisp 110ms slice!
+    // Paused: explicitly lock Cue at current playhead and audition a crisp 110ms slice!
     state.cuePointSec = state.playheadSec;
-    this.stopDeckSource(deck);
-    const aud = ctx.createBufferSource();
-    aud.buffer = state.cached.buffer;
-    aud.playbackRate.value = 1.0;
-    aud.connect(this.safetyLimiter!);
-    const rawPos = Math.max(0, Math.min(state.cached.buffer.duration - 0.12, state.trimStartSec + state.cuePointSec));
-    aud.start(ctx.currentTime, rawPos, 0.11);
-    state.auditionSource = aud;
-    state.auditionTimer = window.setTimeout(() => {
-      state.auditionSource = null;
-      state.auditionTimer = null;
-    }, 130);
+    this.auditionPausedSlice(deck, 0.11);
     return state.cuePointSec;
   }
 
@@ -863,7 +1014,17 @@ class DualDeckEngine {
     const state = this.decks[deck];
     if (!state || state.isPlaying) return state?.playheadSec ?? 0;
     state.playheadSec = Math.max(0, Math.min(state.logicalDurationSec - 0.2, state.playheadSec + deltaSec));
-    this.triggerCue(deck);
+    this.auditionPausedSlice(deck, 0.09);
+    return state.playheadSec;
+  }
+
+  public seekAndAuditionPausedPlayhead(deck: DeckKey, targetSec: number, audition = true): number {
+    const state = this.decks[deck];
+    if (!state || state.isPlaying) return state?.playheadSec ?? 0;
+    state.playheadSec = Math.max(0, Math.min(state.logicalDurationSec - 0.2, targetSec));
+    if (audition) {
+      this.auditionPausedSlice(deck, 0.09);
+    }
     return state.playheadSec;
   }
 
