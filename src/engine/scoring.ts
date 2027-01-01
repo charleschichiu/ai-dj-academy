@@ -1014,9 +1014,9 @@ export function evaluateCueAndLaunch(params: {
 
 /**
  * DJ-2.2: Dual-Deck Tempo Matching (Period Correction)
- * Criteria (SKILL_MAP DJ-2.2 [Agent 教学假设]):
+ * Criteria (SKILL_MAP DJ-2.2 + user-approved ADR-013):
  * - Guided (blindMode=false): |bpmDelta| <= 0.1
- * - Blind Transfer (blindMode=true): |bpmDelta| <= 0.3 AND elapsedSec <= 45 across all rounds
+ * - Blind Transfer (blindMode=true): |bpmDelta| <= 0.5 AND elapsedSec <= 90 across all rounds
  */
 export function evaluateTempoMatch(params: {
   rounds: Array<{ targetBpm: number; achievedBpm: number; elapsedSec: number; signFlips?: number }>;
@@ -1029,15 +1029,16 @@ export function evaluateTempoMatch(params: {
   const maxElapsed = params.rounds.length > 0 ? Math.max(...params.rounds.map((r) => r.elapsedSec)) : 999;
   const totalFlips = params.rounds.reduce((acc, r) => acc + (r.signFlips ?? 0), 0);
 
-  const deltaLimit = params.blindMode ? 0.3 : 0.1;
+  const deltaLimit = params.blindMode ? 0.5 : 0.1;
+  const timeLimitSec = 90;
   const passed =
     params.rounds.length > 0 &&
     rawMaxDelta <= deltaLimit + 1e-6 &&
-    (!params.blindMode || maxElapsed <= 45);
+    (!params.blindMode || maxElapsed <= timeLimitSec);
 
   const errors: ErrorCode[] = [];
   if (totalFlips >= 4) errors.push('TEMPO_OSCILLATION');
-  if (params.blindMode && maxElapsed > 45) errors.push('TEMPO_TIMEOUT');
+  if (params.blindMode && maxElapsed > timeLimitSec) errors.push('TEMPO_TIMEOUT');
   if (!passed && errors.length === 0) errors.push('WRONG_TEMPO_DIRECTION');
 
   return {
@@ -1050,17 +1051,17 @@ export function evaluateTempoMatch(params: {
       passed,
       countedForMastery: params.countedForMastery,
       feedUp: params.blindMode
-        ? '盲测达标线：隐藏 BPM 下双轨误差 ≤ 0.3 BPM 且单轮耗时 ≤ 45 秒'
+        ? '盲测达标线（ADR-013）：隐藏 BPM 下双轨误差 ≤ 0.5 BPM 且单轮耗时 ≤ 90 秒'
         : '引导达标线：精确对速误差 ≤ 0.1 BPM',
       feedBack: passed
-        ? '纯靠耳朵锁定两首歌的速度差，已经完全摆脱对 BPM 数字的依赖。'
+        ? `纯靠耳朵稳稳锁定两首歌的速度差（≤ ${deltaLimit} BPM），已完全具备进入 DJ-2.3 实战微调的听觉底子！`
         : totalFlips >= 4
           ? '推杆来回过冲拉扯太频繁，越调越难听出哪边更快。'
-          : maxElapsed > 45
-            ? '方向感对了但收敛稍慢，需要在 45 秒内果断逼近。'
-            : '速度还没完全追齐，两轨底鼓每过 4–8 拍仍会明显错开。',
+          : maxElapsed > timeLimitSec
+            ? '方向感对了但耗时超过 90 秒，可用夹逼法更果断地一步步逼近。'
+            : '速度还没完全追齐，两轨底鼓每过 4–8 拍仍会明显散开。',
       feedForward:
-        '记住：速度一致≠拍头重合。调完 TEMPO 后点「↻ 对齐拍头重听（不改 BPM）」，若 4 小节依然咬成一锤即达标，若再次散开就折半回调！',
+        '打开「🎧 左耳 A / 右耳 B 分耳监听」+「松手自动齐头」：先故意把 B 推到明显太快（右先左后），再只往左一点点拉慢，直到左右两耳彻底咬成单锤！',
     },
   };
 }
@@ -1289,6 +1290,7 @@ export function evaluateFirstFullMix(params: {
   bpmDelta: number;
   phraseBarOffset: number;
   calibratedLaunchErrorMs: number;
+  cuePointErrorMs?: number;
   phaseLockRatio: number;
   blendBeatsCount: number;
   clipCount: number;
@@ -1300,10 +1302,19 @@ export function evaluateFirstFullMix(params: {
   let targetSkillId: SkillId | undefined;
   let routeLabel = '';
 
+  const cueErrMs = params.cuePointErrorMs ?? 0;
+  const absCueErr = Math.abs(cueErrMs);
+  if (absCueErr > 25) {
+    errors.push(cueErrMs < 0 ? 'CUE_ON_SILENCE' : 'CUE_LATE_TRANSIENT');
+    targetSkillId = 'DJ-2.1';
+    routeLabel = '回到 DJ-2.1 精校 Cue 点';
+  }
   if (Math.abs(params.calibratedLaunchErrorMs) > 40) {
     errors.push('LATE_LAUNCH_REACTION');
-    targetSkillId = 'DJ-2.1';
-    routeLabel = '回到 DJ-2.1 练起播落点';
+    if (!targetSkillId) {
+      targetSkillId = 'DJ-2.1';
+      routeLabel = '回到 DJ-2.1 练起播落点';
+    }
   }
   if (params.phraseBarOffset !== 0) {
     errors.push('PHRASE_BAR_MISMATCH');
@@ -1335,6 +1346,7 @@ export function evaluateFirstFullMix(params: {
   }
 
   const passed =
+    absCueErr <= 25 &&
     params.bpmDelta <= 0.3 &&
     params.phraseBarOffset === 0 &&
     Math.abs(params.calibratedLaunchErrorMs) <= 40 &&
@@ -1347,6 +1359,7 @@ export function evaluateFirstFullMix(params: {
   return {
     passed,
     metrics: {
+      ...(params.cuePointErrorMs !== undefined ? { cuePointErrorMs: round1(params.cuePointErrorMs) } : {}),
       bpmDelta: round1(params.bpmDelta),
       phraseBarOffset: params.phraseBarOffset,
       meanAsynchronyMs: round1(params.calibratedLaunchErrorMs),
@@ -1358,22 +1371,24 @@ export function evaluateFirstFullMix(params: {
     feedback: {
       passed,
       countedForMastery: params.countedForMastery,
-      feedUp: '终考线：BPM差≤0.3 · 乐句对齐=0小节 · 起播≤±40ms · ≥16拍叠加锁拍≥85% · 0削波 · 完整交接',
+      feedUp: '终考线：Cue≤±25ms · BPM差≤0.3 · 乐句对齐=0小节 · 起播≤±40ms · ≥16拍叠加锁拍≥85% · 0削波 · 完整交接',
       feedBack: passed
         ? '恭喜完成你人生中第一次零 Sync、零辅助线的真实双曲无缝混音！你已经具备了最核心的 DJ 控场闭环能力。'
-        : errors.includes('LATE_LAUNCH_REACTION')
-          ? '新歌起播瞬间略偏离第 1 拍，一进场就带出轻微错拍双影。'
-          : errors.includes('PHRASE_BAR_MISMATCH')
-            ? '没有踩在目标乐句第 1 小节起点进场，导致两首曲子的段落换挡错位。'
-            : errors.includes('WRONG_TEMPO_DIRECTION')
-              ? '底层速度还没调齐，叠加时两首歌逐渐越跑越散。'
-              : errors.includes('UNCORRECTED_TEMPO_DRIFT')
-                ? params.blendBeatsCount < 16
-                  ? '双轨同时可听的叠加时间不足 16 拍（4 小节），还没来得及展示稳定锁拍。'
-                  : '叠加期间相位锁拍不够稳，出现短暂跑拍马蹄声。'
-                : '推子交接过程出现响度失衡、削波或未完全拉下旧轨。',
+        : errors.includes('CUE_ON_SILENCE') || errors.includes('CUE_LATE_TRANSIENT')
+          ? '备歌阶段 B 轨 Cue 点偏离首个底鼓瞬态超过 ±25ms，导致起播基准偏移。'
+          : errors.includes('LATE_LAUNCH_REACTION')
+            ? '新歌起播瞬间略偏离第 1 拍，一进场就带出轻微错拍双影。'
+            : errors.includes('PHRASE_BAR_MISMATCH')
+              ? '没有踩在目标乐句第 1 小节起点进场，导致两首曲子的段落换挡错位。'
+              : errors.includes('WRONG_TEMPO_DIRECTION')
+                ? '底层速度还没调齐，叠加时两首歌逐渐越跑越散。'
+                : errors.includes('UNCORRECTED_TEMPO_DRIFT')
+                  ? params.blendBeatsCount < 16
+                    ? '双轨同时可听的叠加时间不足 16 拍（4 小节），还没来得及展示稳定锁拍。'
+                    : '叠加期间相位锁拍不够稳，出现短暂跑拍马蹄声。'
+                  : '推子交接过程出现响度失衡、削波或未完全拉下旧轨。',
       feedForward: passed
-        ? '记入档案并排入 3 天后复测！接下来可以去午休体验 16-Step 鼓机（MP-1.1），或准备迈向 Phase 04 完整控制器（EQ/Filter/耳机监听）。'
+        ? '记入档案并排入 3 天后复测！接下来可以去午休体验基础鼓机（MP-1.1a），或准备迈向 Phase 04 完整控制器（EQ/Filter/耳机监听）。'
         : `不必从头盲刷，点击下方定向补训短板：${routeLabel}，修完再回来一口气拿下终考。`,
       correctiveAction:
         !passed && targetSkillId

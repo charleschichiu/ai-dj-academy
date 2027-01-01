@@ -133,19 +133,27 @@ function makeRbjCoeffs(type: 'lowpass' | 'highpass' | 'bandpass', fc: number, q:
   };
 }
 
-function addKickVoice(buf: Float32Array, sr: number, startSample: number, accent: number, heavy: boolean): void {
+function addKickVoice(
+  buf: Float32Array,
+  sr: number,
+  startSample: number,
+  accent: number,
+  heavy: boolean,
+  voicing: 'A' | 'B' = 'A'
+): void {
   const bodyLen = Math.min(buf.length - startSample, Math.ceil(0.22 * sr));
   if (bodyLen <= 0) return;
 
-  const f0 = heavy ? 160 : 142;
-  const f1 = heavy ? 44 : 48;
+  // Distinct attack punch between Deck A and Deck B (partial phase correlation keeps BOTH equal-power & linear faders within ±2 dB!)
+  const f0 = voicing === 'B' ? (heavy ? 170 : 152) : heavy ? 160 : 142;
+  const f1 = voicing === 'B' ? (heavy ? 46 : 50) : heavy ? 44 : 48;
   const peak = 0.9 * accent;
   const attackSamples = Math.max(1, Math.round(0.0025 * sr));
   const decaySamples = Math.max(1, bodyLen - attackSamples);
-  const seg1End = Math.round(0.055 * sr);
+  const seg1End = Math.round((voicing === 'B' ? 0.052 : 0.055) * sr);
   const seg2End = Math.round(0.2 * sr);
   const fMul1 = (f1 / f0) ** (1 / Math.max(1, seg1End));
-  const fMul2 = (34 / f1) ** (1 / Math.max(1, seg2End - seg1End));
+  const fMul2 = ((voicing === 'B' ? 35 : 34) / f1) ** (1 / Math.max(1, seg2End - seg1End));
   const envMul = (0.001 / Math.max(0.001, peak)) ** (1 / decaySamples);
   const invSr = 1 / sr;
   const twoPi = 2 * Math.PI;
@@ -431,7 +439,9 @@ function renderPhraseBlock(
       const isDownbeat = step === 0;
 
       if (isDnb) {
-        if (!isBridge && (step === 0 || step === 10)) addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.85, false);
+        if (!isBridge && (step === 0 || step === 10)) {
+          addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.85, false, spec.voicing);
+        }
         if (step === 4 || step === 12) addSnareVoice(block, sr, startSample, isBridge ? 0.28 : 0.62, true);
         if ((isGroove || !isIntro) && (step === 7 || step === 9 || step === 15)) {
           addSnareVoice(block, sr, startSample, 0.16, true);
@@ -452,15 +462,15 @@ function renderPhraseBlock(
           addBassVoice(block, sr, startSample, spec.rootFreq * 1.1892, stepDur * 5, 0.26, spec.voicing);
         }
       } else {
-        if (!isBridge && isBeat) addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.92, heavy);
+        if (!isBridge && isBeat) addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.92, heavy, spec.voicing);
         if (!isIntro && (step === 4 || step === 12)) addSnareVoice(block, sr, startSample, isBridge ? 0.24 : 0.34, false);
         if (step % 4 === 2) addHatVoice(block, sr, startSample, true, isIntro ? 0.15 : 0.2);
         else if ((isGroove || isBridge) && step % 2 === 1) addHatVoice(block, sr, startSample, false, 0.08);
-        // Rhythmic & harmonic complementarity: A drives warm offbeat sub, B adds clean octave-up accent without sub mud!
+        // Rhythmic & harmonic complementarity: A drives warm offbeat sub, B adds clean octave-up accent with matched Groove/Intro RMS parity!
         if (isGroove && spec.voicing === 'A' && step % 4 === 2) {
-          addBassVoice(block, sr, startSample, spec.rootFreq, stepDur * 1.4, 0.26, 'A');
-        } else if (isGroove && spec.voicing === 'B' && (step === 2 || step === 10)) {
-          addBassVoice(block, sr, startSample, spec.rootFreq * 2, stepDur * 1.5, 0.22, 'B');
+          addBassVoice(block, sr, startSample, spec.rootFreq, stepDur * 1.4, 0.2, 'A');
+        } else if (isGroove && spec.voicing === 'B' && step % 4 === 2) {
+          addBassVoice(block, sr, startSample, spec.rootFreq * 2, stepDur * 1.3, 0.17, 'B');
         }
       }
 
@@ -568,15 +578,19 @@ export function synthesizeTrackPcm(spec: DualDeckTrackSpec, sampleRate = SAMPLE_
  * Iron rules:
  * 1. NEVER calls navigator.mediaDevices.getUserMedia.
  * 2. Pure deterministic PCM synthesizer pre-renders structured 40-bar DJ tracks with 1.000s raw leading silence
- *    and peak-normalized to 0.82 (-1.72 dBFS) for real clipping/headroom physics.
- * 3. Uses independent pre-limiter summing bus + AnalyserNode so safety limiter protects ears
- *    without ever masking student gain/clipping errors (ARCHITECTURE.md §2.2).
+ *    and RMS-balanced / peak-capped at 0.67 (-3.48 dBFS) for real clipping/headroom physics.
+ * 3. Uses independent pre-limiter summing bus + AnalyserNode so safety limiter & Split Cue panning
+ *    NEVER attenuate or mask student gain/clipping telemetry (ARCHITECTURE.md §2.2).
  */
 class DualDeckEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private safetyLimiter: DynamicsCompressorNode | null = null;
   private preLimiterSum: GainNode | null = null;
+  private monoOutGain: GainNode | null = null;
+  private splitOutGain: GainNode | null = null;
+  private pannerA: StereoPannerNode | null = null;
+  private pannerB: StereoPannerNode | null = null;
   private analyser: AnalyserNode | null = null;
   private gainNodeA: GainNode | null = null;
   private gainNodeB: GainNode | null = null;
@@ -591,6 +605,7 @@ class DualDeckEngine {
   private crossfader = 0.0; // -1 (A) .. 0 (center) .. +1 (B)
   private crossfaderCurve: 'thru' | 'equal_power' = 'thru';
   private listenRouting: 'both' | 'A' | 'B' = 'both';
+  private splitCue = false; // Pioneer-style Mono Split: Left=A, Right=B (bypassing preLimiterSum attenuation)
   private prepAuditionB = false;
   private volume = 0.78;
   private clipCount = 0;
@@ -613,6 +628,12 @@ class DualDeckEngine {
       this.preLimiterSum = this.ctx.createGain();
       this.preLimiterSum.gain.value = 1.0;
 
+      this.monoOutGain = this.ctx.createGain();
+      this.monoOutGain.gain.value = this.splitCue ? 0.0 : 1.0;
+
+      this.splitOutGain = this.ctx.createGain();
+      this.splitOutGain.gain.value = this.splitCue ? 1.0 : 0.0;
+
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 2048;
 
@@ -629,11 +650,26 @@ class DualDeckEngine {
       this.prepAuditionGainB = this.ctx.createGain();
       this.prepAuditionGainB.gain.value = 0.0;
 
-      // Signal routing: Deck A/B -> preLimiterSum -> analyser (raw clip/RMS) & safetyLimiter -> masterGain -> out
+      // Telemetry bus (strictly unity mono sum -> analyser)
       this.gainNodeA.connect(this.preLimiterSum);
       this.gainNodeB.connect(this.preLimiterSum);
       this.preLimiterSum.connect(this.analyser);
-      this.preLimiterSum.connect(this.safetyLimiter);
+      this.preLimiterSum.connect(this.monoOutGain);
+      this.monoOutGain.connect(this.safetyLimiter);
+
+      // Parallel Split Cue stereo monitor bus (Left=-1 Deck A, Right=+1 Deck B)
+      if (typeof this.ctx.createStereoPanner === 'function') {
+        this.pannerA = this.ctx.createStereoPanner();
+        this.pannerA.pan.value = -1.0;
+        this.pannerB = this.ctx.createStereoPanner();
+        this.pannerB.pan.value = 1.0;
+        this.gainNodeA.connect(this.pannerA);
+        this.gainNodeB.connect(this.pannerB);
+        this.pannerA.connect(this.splitOutGain);
+        this.pannerB.connect(this.splitOutGain);
+        this.splitOutGain.connect(this.safetyLimiter);
+      }
+
       this.prepAuditionGainB.connect(this.safetyLimiter);
       this.safetyLimiter.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
@@ -848,7 +884,7 @@ class DualDeckEngine {
    */
   public async playDemoClip(
     skillId: 'DJ-2.1' | 'DJ-2.2' | 'DJ-2.3' | 'DJ-2.4' | 'DJ-2.5',
-    variant: 'good' | 'bad',
+    variant: 'good' | 'bad' | 'bad_fast' | 'bad_slow',
     onDone?: () => void
   ): Promise<void> {
     this.stopAll();
@@ -891,8 +927,19 @@ class DualDeckEngine {
 
     const gA = ctx.createGain();
     const gB = ctx.createGain();
-    gA.connect(demoBus);
-    gB.connect(demoBus);
+    if (this.splitCue && skillId === 'DJ-2.2' && typeof ctx.createStereoPanner === 'function') {
+      const panA = ctx.createStereoPanner();
+      const panB = ctx.createStereoPanner();
+      panA.pan.value = -1.0;
+      panB.pan.value = 1.0;
+      gA.connect(panA);
+      gB.connect(panB);
+      panA.connect(demoBus);
+      panB.connect(demoBus);
+    } else {
+      gA.connect(demoBus);
+      gB.connect(demoBus);
+    }
 
     if (skillId === 'DJ-2.1') {
       // Bar 1: Deck A solo count-in (1-2-3-4); Bar 2 Beat 1: Deck B launches!
@@ -903,11 +950,16 @@ class DualDeckEngine {
       const bOffset = variant === 'good' ? bufB.rawFirstBeatSec : bufB.rawFirstBeatSec - 0.5;
       spawn(bufB, now + barDurA, bOffset, totalDur - barDurA, matchRateB, gB);
     } else if (skillId === 'DJ-2.2') {
-      // Good: Matched 124 vs 124 BPM stay locked at 0.0ms across all 4 bars. Bad: 124 vs 129 BPM drifts into trainwreck!
+      // 3-way anchor: Good (124 vs 124), Bad Fast (129 vs 124 rushing), Bad Slow (119 vs 124 dragging)
       gA.gain.setValueAtTime(0.72, now);
       gB.gain.setValueAtTime(0.72, now);
       spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
-      const bRate = variant === 'good' ? matchRateB : 129 / 126;
+      const bRate =
+        variant === 'good'
+          ? matchRateB
+          : variant === 'bad_slow'
+            ? 119 / 126
+            : 129 / 126;
       spawn(bufB, now, bufB.rawFirstBeatSec + barDurB * 2, totalDur, bRate, gB);
     } else if (skillId === 'DJ-2.3') {
       // Good: exact 0.0ms phase lock. Bad: true 85ms constant flam/horse-gallop double beat!
@@ -1127,6 +1179,15 @@ class DualDeckEngine {
     this.applyMixerGains();
   }
 
+  public setSplitCue(enabled: boolean): void {
+    this.splitCue = enabled;
+    this.applyMixerGains();
+  }
+
+  public getSplitCue(): boolean {
+    return this.splitCue;
+  }
+
   public setPrepAuditionB(enabled: boolean): void {
     this.prepAuditionB = enabled;
     this.applyMixerGains();
@@ -1221,6 +1282,12 @@ class DualDeckEngine {
     this.gainNodeA.gain.setTargetAtTime(outA, now, 0.01);
     this.gainNodeB.gain.setTargetAtTime(outB, now, 0.01);
     this.prepAuditionGainB.gain.setTargetAtTime(this.prepAuditionB ? 0.72 : 0, now, 0.01);
+
+    const useSplit = this.splitCue && Boolean(this.pannerA && this.pannerB);
+    if (this.monoOutGain && this.splitOutGain) {
+      this.monoOutGain.gain.setTargetAtTime(useSplit ? 0.0 : 1.0, now, 0.012);
+      this.splitOutGain.gain.setTargetAtTime(useSplit ? 1.0 : 0.0, now, 0.012);
+    }
   }
 
   private buildDeckTelemetry(deck: DeckKey, now: number): DeckTelemetry {

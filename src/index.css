@@ -1558,6 +1558,78 @@ select {
   color: var(--amber);
 }
 
+.drift-meter-box {
+  background: var(--bg-chassis);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drift-meter-track {
+  position: relative;
+  height: 16px;
+  border-radius: 999px;
+  background: #14191f;
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.drift-meter-zone {
+  position: absolute;
+  left: 44%;
+  width: 12%;
+  top: 0;
+  bottom: 0;
+  background: rgba(52, 199, 123, 0.22);
+  border-left: 1px solid rgba(52, 199, 123, 0.45);
+  border-right: 1px solid rgba(52, 199, 123, 0.45);
+}
+
+.drift-meter-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-1px);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.drift-meter-needle {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 10px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  transition: left 45ms linear, background 120ms ease;
+}
+
+.drift-meter-needle.locked {
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(52, 199, 123, 0.65);
+}
+
+.drift-meter-needle.fast {
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(232, 155, 60, 0.55);
+}
+
+.drift-meter-needle.slow {
+  background: #66b3ff;
+  box-shadow: 0 0 8px rgba(102, 179, 255, 0.55);
+}
+
+.drift-meter-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
 @media (max-width: 680px) {
   .studio-topbar {
     padding: 10px 14px;
