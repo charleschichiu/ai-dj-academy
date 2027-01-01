@@ -5,6 +5,7 @@ import type { AttemptRecord, SectionClassifyQuestion, SequencerChallenge, Sequen
 import {
   analyzeTimingTrajectory,
   computeNextReviewState,
+  computeSmoothedLoudnessStats,
   computeStablePassCount,
   diagnoseSingleRowDiff,
   evaluateBasicSequencer,
@@ -755,10 +756,10 @@ describe('Phase 03 Evaluators (DJ-1.4, DJ-1.5, DJ-2.1~2.5, MP-1.1)', () => {
   });
 });
 
-describe('synthesizeTrackPcm (Pure Deterministic 40-Bar Dual-Deck Synth)', () => {
-  it('renders techno and dnb_2step in <500ms with exact 1.000s silence, no NaN/Inf, and 0.82 peak', () => {
+describe('synthesizeTrackPcm & Level 2 Audio Physics (FB-012 Regression)', () => {
+  it('renders techno and dnb_2step in <500ms with exact 1.000s silence, no NaN/Inf, and <=0.672 peak ceiling', () => {
     const sr = 44100;
-    for (const id of ['deck-pulse-124', 'deck-dnb-170'] as const) {
+    for (const id of ['deck-pulse-124', 'deck-pulse-126', 'deck-techno-132', 'deck-techno-136', 'deck-dnb-170'] as const) {
       const t0 = performance.now();
       const pcm = synthesizeTrackPcm(DUAL_DECK_TRACKS[id], sr);
       const elapsedMs = performance.now() - t0;
@@ -775,7 +776,8 @@ describe('synthesizeTrackPcm (Pure Deterministic 40-Bar Dual-Deck Synth)', () =>
         if (a > maxAbs) maxAbs = a;
       }
       expect(badCount).toBe(0);
-      expect(Math.abs(maxAbs - 0.82)).toBeLessThanOrEqual(0.002);
+      expect(maxAbs).toBeGreaterThan(0.5);
+      expect(maxAbs).toBeLessThanOrEqual(0.672);
 
       // Strictly 0 across [0, 44050)
       let leadingMax = 0;
@@ -793,5 +795,86 @@ describe('synthesizeTrackPcm (Pure Deterministic 40-Bar Dual-Deck Synth)', () =>
       }
       expect(beatPeak).toBeGreaterThan(0.2);
     }
+  });
+
+  it('pre-compensates Deck B rootFreq so pitch-matched pairs land at exact F1 (43.65 Hz, <2 cents detune)', () => {
+    const pairs: Array<[keyof typeof DUAL_DECK_TRACKS, keyof typeof DUAL_DECK_TRACKS]> = [
+      ['deck-pulse-124', 'deck-pulse-126'],
+      ['deck-techno-132', 'deck-techno-136'],
+      ['deck-dnb-170', 'deck-dnb-174'],
+    ];
+    for (const [idA, idB] of pairs) {
+      const a = DUAL_DECK_TRACKS[idA];
+      const b = DUAL_DECK_TRACKS[idB];
+      const matchedFreqB = b.rootFreq * (a.bpm / b.bpm);
+      expect(Math.abs(matchedFreqB - a.rootFreq)).toBeLessThan(0.05);
+    }
+  });
+
+  it('maintains RMS parity across A/B pairs and passes textbook DJ-2.4 blind equal-power & channel handoffs with 0 clips', () => {
+    const sr = 44100;
+    const specA = DUAL_DECK_TRACKS['deck-techno-132'];
+    const specB = DUAL_DECK_TRACKS['deck-techno-136'];
+    const pcmA = synthesizeTrackPcm(specA, sr);
+    const pcmB = synthesizeTrackPcm(specB, sr);
+
+    const barDurA = (4 * 60) / specA.bpm;
+    const barDurB = (4 * 60) / specB.bpm;
+    const rateB = specA.bpm / specB.bpm;
+
+    // 1. Check Intro+Groove RMS parity (<= 0.8 dB)
+    const measureRmsDb = (pcm: Float32Array, startSec: number, durSec: number) => {
+      const s0 = Math.round(startSec * sr);
+      const s1 = Math.min(pcm.length, Math.round((startSec + durSec) * sr));
+      let sumSq = 0;
+      for (let i = s0; i < s1; i++) sumSq += pcm[i] * pcm[i];
+      return 20 * Math.log10(Math.max(1e-6, Math.sqrt(sumSq / Math.max(1, s1 - s0))));
+    };
+    const rmsA = measureRmsDb(pcmA, 1.0 + 2 * barDurA, 8 * barDurA);
+    const rmsB = measureRmsDb(pcmB, 1.0 + 2 * barDurB, 8 * barDurB);
+    expect(Math.abs(rmsA - rmsB)).toBeLessThanOrEqual(0.8);
+
+    // 2. Simulate full DJ-2.4 blind equal-power Crossfader transition (-1 -> +1 over 4 bars from Bar 3..7)
+    const simTransition = (gainFn: (u: number) => [number, number]) => {
+      const totalSec = 6 * barDurA; // 1 bar solo A + 4 bars fade + 1 bar solo B
+      const frameStepSec = 0.05;
+      const frameSamples = 2048;
+      const trace: Array<{ tSec: number; gainA: number; gainB: number; rmsDb: number }> = [];
+      let maxPeak = 0;
+
+      for (let t = 0; t < totalSec; t += frameStepSec) {
+        const u = Math.max(0, Math.min(1, (t - barDurA) / (4 * barDurA)));
+        const [gA, gB] = gainFn(u);
+        const startA = Math.round((1.0 + 2 * barDurA + t) * sr);
+        const startBFloat = (1.0 + 2 * barDurB + t * rateB) * sr;
+        let sumSq = 0;
+        for (let k = 0; k < frameSamples; k++) {
+          const vA = pcmA[startA + k] ?? 0;
+          const idxB = Math.floor(startBFloat + k * rateB);
+          const vB = pcmB[idxB] ?? 0;
+          const sum = vA * gA + vB * gB;
+          const abs = Math.abs(sum);
+          if (abs > maxPeak) maxPeak = abs;
+          sumSq += sum * sum;
+        }
+        const rmsDb = 20 * Math.log10(Math.max(1e-6, Math.sqrt(sumSq / frameSamples)));
+        trace.push({ tSec: t, gainA: gA, gainB: gB, rmsDb });
+      }
+      return { maxPeak, stats: computeSmoothedLoudnessStats(trace) };
+    };
+
+    // Equal-power crossfader (-1 -> +1): 0 clips (<0.966) AND maxDevDb <= 3.0 dB!
+    const xfRes = simTransition((u) => [Math.cos((u * Math.PI) / 2), Math.sin((u * Math.PI) / 2)]);
+    expect(xfRes.maxPeak).toBeLessThan(0.966);
+    expect(xfRes.stats.maxDevDb).toBeLessThanOrEqual(3.0);
+
+    // Smooth channel fader handoff (1->0 / 0->1): 0 clips AND maxDevDb <= 3.0 dB!
+    const chRes = simTransition((u) => [1 - u, u]);
+    expect(chRes.maxPeak).toBeLessThan(0.966);
+    expect(chRes.stats.maxDevDb).toBeLessThanOrEqual(3.0);
+
+    // Reckless double-full slam (CH A=1, CH B=1): MUST still realistically clip (>= 0.966)!
+    const slamRes = simTransition(() => [1.0, 1.0]);
+    expect(slamRes.maxPeak).toBeGreaterThanOrEqual(0.966);
   });
 });

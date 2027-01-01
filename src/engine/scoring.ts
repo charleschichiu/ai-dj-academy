@@ -1060,7 +1060,7 @@ export function evaluateTempoMatch(params: {
             ? '方向感对了但收敛稍慢，需要在 45 秒内果断逼近。'
             : '速度还没完全追齐，两轨底鼓每过 4–8 拍仍会明显错开。',
       feedForward:
-        '用「二分夹逼法」：先大胆往一个方向推一点，马蹄声变紧就继续、变散立刻折半反推，3–4 下就能锁死。',
+        '记住：速度一致≠拍头重合。调完 TEMPO 后点「↻ 对齐拍头重听（不改 BPM）」，若 4 小节依然咬成一锤即达标，若再次散开就折半回调！',
     },
   };
 }
@@ -1156,6 +1156,63 @@ export function evaluateBeatmatching(params: {
           : '用「0.2 秒试探法」：轻按一下 [+] 加速，若马蹄声变紧就继续追，变散立刻换 [-]。',
     },
   };
+}
+
+/**
+ * Smooths raw 46ms RMS frames into rolling 1.5s energy windows (linear power mean -> dB).
+ * Trims ONLY leading/trailing pre-play silence and integrates EVERY inter-beat frame inside
+ * the active window (fixes FB-012 P0-7 +3.4dB false baseline inflation).
+ */
+export function computeSmoothedLoudnessStats(
+  trace: Array<{ tSec: number; gainA: number; gainB: number; rmsDb: number }>
+): { maxDevDb: number; hasSpike: boolean; hasDip: boolean } {
+  const firstActive = trace.findIndex((p) => p.rmsDb > -55);
+  if (firstActive < 0) {
+    return { maxDevDb: 0, hasSpike: false, hasDip: false };
+  }
+  let lastActive = trace.length - 1;
+  while (lastActive > firstActive && trace[lastActive].rmsDb <= -55) {
+    lastActive--;
+  }
+  const active = trace.slice(firstActive, lastActive + 1);
+  if (active.length < 6) {
+    return { maxDevDb: 0, hasSpike: false, hasDip: false };
+  }
+
+  const windowSec = 1.5;
+  const smoothed: Array<{ rmsDb: number; gainA: number; gainB: number }> = [];
+  let start = 0;
+  for (let i = 0; i < active.length; i++) {
+    while (active[i].tSec - active[start].tSec > windowSec && start < i) {
+      start++;
+    }
+    if (active[i].tSec - active[start].tSec >= 0.9 || i === active.length - 1) {
+      let sumPow = 0;
+      for (let j = start; j <= i; j++) {
+        sumPow += 10 ** (active[j].rmsDb / 10);
+      }
+      const avgDb = 10 * Math.log10(Math.max(1e-9, sumPow / (i - start + 1)));
+      smoothed.push({ rmsDb: avgDb, gainA: active[i].gainA, gainB: active[i].gainB });
+    }
+  }
+
+  if (smoothed.length === 0) {
+    return { maxDevDb: 0, hasSpike: false, hasDip: false };
+  }
+
+  const soloA = smoothed.filter((s) => s.gainA >= 0.75 && s.gainB <= 0.08).map((s) => s.rmsDb);
+  const baseline = soloA.length >= 2 ? median(soloA.slice(0, 4)) : median(smoothed.slice(0, 4).map((s) => s.rmsDb));
+
+  let maxDevDb = 0;
+  let hasSpike = false;
+  let hasDip = false;
+  for (const s of smoothed) {
+    const diff = s.rmsDb - baseline;
+    if (Math.abs(diff) > maxDevDb) maxDevDb = Math.abs(diff);
+    if (diff > 3.0) hasSpike = true;
+    if (diff < -3.5) hasDip = true;
+  }
+  return { maxDevDb, hasSpike, hasDip };
 }
 
 /**

@@ -429,8 +429,9 @@ export const DUAL_DECK_TRACKS: Record<DualDeckTrackId, DualDeckTrackSpec> = {
     bpm: 126,
     style: 'four_on_floor',
     voicing: 'B',
-    rootFreq: 49.0,
-    description: '126 BPM 清晰四拍 B 组音色（锯齿波与反拍和弦，便于双轨听辨分离）。',
+    // Pre-compensated so at 124/126 matched rate: 44.354 * (124/126) = 43.65 Hz (exact F1, 0.0 cents detune!)
+    rootFreq: 44.354,
+    description: '126 BPM 清晰四拍 B 组音色（对速至 124 BPM 后与 A 轨严格同调 F minor，高八度互补和弦）。',
   },
   'deck-techno-132': {
     id: 'deck-techno-132',
@@ -440,7 +441,7 @@ export const DUAL_DECK_TRACKS: Record<DualDeckTrackId, DualDeckTrackSpec> = {
     style: 'techno',
     voicing: 'A',
     rootFreq: 43.65,
-    description: '132 BPM 工业暗调 Techno（A 轨参考曲）。',
+    description: '132 BPM 工业暗调 Techno（A 轨参考曲，F minor）。',
   },
   'deck-techno-136': {
     id: 'deck-techno-136',
@@ -449,8 +450,9 @@ export const DUAL_DECK_TRACKS: Record<DualDeckTrackId, DualDeckTrackSpec> = {
     bpm: 136,
     style: 'techno',
     voicing: 'B',
-    rootFreq: 51.91,
-    description: '136 BPM 高推力 Techno（B 轨对拍/混音挑战曲）。',
+    // Pre-compensated so at 132/136 matched rate: 44.973 * (132/136) = 43.65 Hz (exact F1, 0.0 cents detune!)
+    rootFreq: 44.973,
+    description: '136 BPM 高推力 Techno（B 轨对拍/混音挑战曲，对速后同调 F minor）。',
   },
   'deck-dnb-170': {
     id: 'deck-dnb-170',
@@ -469,8 +471,9 @@ export const DUAL_DECK_TRACKS: Record<DualDeckTrackId, DualDeckTrackSpec> = {
     bpm: 174,
     style: 'dnb_2step',
     voicing: 'B',
-    rootFreq: 49.0,
-    description: '174 BPM 2-Step DnB（B 轨进阶挑战）。',
+    // Pre-compensated so at 170/174 matched rate: 44.677 * (170/174) = 43.65 Hz (exact F1!)
+    rootFreq: 44.677,
+    description: '174 BPM 2-Step DnB（B 轨进阶挑战，对速后同调 F minor）。',
   },
 };
 

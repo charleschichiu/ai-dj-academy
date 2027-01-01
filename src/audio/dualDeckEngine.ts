@@ -341,12 +341,13 @@ function addStabVoice(
   if (len <= 0) return;
 
   const invSr = 1 / sr;
-  const r1 = voicing === 'B' ? 1.1892 : 1.3348;
+  // Both Voicing A & B strictly use F minor triad (1, minor 3rd, perfect 5th) so matched tracks harmonize cleanly!
+  const r1 = 1.1892;
   const r2 = 1.4983;
   const inc0 = root * invSr;
   const inc1 = root * r1 * invSr;
   const inc2 = root * r2 * invSr;
-  const fcStart = voicing === 'B' ? 2400 : 1850;
+  const fcStart = voicing === 'B' ? 2300 : 1750;
   const fcBlockMul = (380 / fcStart) ** (32 / Math.max(32, len));
   const attackSamples = Math.max(1, Math.round(0.005 * sr));
   const decaySamples = Math.max(1, len - attackSamples);
@@ -357,7 +358,7 @@ function addStabVoice(
   let p2 = 0;
   let fc = fcStart;
   let env = peak;
-  let coeffs = makeRbjCoeffs('lowpass', fc, 3.2, sr);
+  let coeffs = makeRbjCoeffs('lowpass', fc, 2.8, sr);
   let x1 = 0;
   let x2 = 0;
   let y1 = 0;
@@ -366,7 +367,7 @@ function addStabVoice(
   for (let i = 0; i < len; i++) {
     if ((i & 31) === 0 && i > 0) {
       fc *= fcBlockMul;
-      coeffs = makeRbjCoeffs('lowpass', fc, 3.2, sr);
+      coeffs = makeRbjCoeffs('lowpass', fc, 2.8, sr);
     }
     const mix = (2 * p0 - 1) + (2 * p1 - 1) + (2 * p2 - 1);
     p0 += inc0;
@@ -441,33 +442,37 @@ function renderPhraseBlock(
             block,
             sr,
             startSample,
-            bar % 4 === 3 ? spec.rootFreq * 1.189 : spec.rootFreq,
+            bar % 4 === 3 ? spec.rootFreq * 1.1892 : spec.rootFreq,
             stepDur * 7,
-            0.36,
+            0.34,
             spec.voicing
           );
         }
         if (isGroove && step === 10) {
-          addBassVoice(block, sr, startSample, spec.rootFreq * 1.122, stepDur * 5, 0.3, spec.voicing);
+          addBassVoice(block, sr, startSample, spec.rootFreq * 1.1892, stepDur * 5, 0.26, spec.voicing);
         }
       } else {
-        if (!isBridge && isBeat) addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.9, heavy);
+        if (!isBridge && isBeat) addKickVoice(block, sr, startSample, isDownbeat ? 1.0 : 0.92, heavy);
         if (!isIntro && (step === 4 || step === 12)) addSnareVoice(block, sr, startSample, isBridge ? 0.24 : 0.34, false);
-        if (step % 4 === 2) addHatVoice(block, sr, startSample, true, isIntro ? 0.14 : 0.2);
-        else if ((isGroove || isBridge) && step % 2 === 1) addHatVoice(block, sr, startSample, false, 0.09);
-        if (isGroove && (spec.voicing === 'A' ? step % 4 === 2 : step % 2 === 1)) {
-          addBassVoice(block, sr, startSample, spec.rootFreq, stepDur * 1.4, 0.28, spec.voicing);
+        if (step % 4 === 2) addHatVoice(block, sr, startSample, true, isIntro ? 0.15 : 0.2);
+        else if ((isGroove || isBridge) && step % 2 === 1) addHatVoice(block, sr, startSample, false, 0.08);
+        // Rhythmic & harmonic complementarity: A drives warm offbeat sub, B adds clean octave-up accent without sub mud!
+        if (isGroove && spec.voicing === 'A' && step % 4 === 2) {
+          addBassVoice(block, sr, startSample, spec.rootFreq, stepDur * 1.4, 0.26, 'A');
+        } else if (isGroove && spec.voicing === 'B' && (step === 2 || step === 10)) {
+          addBassVoice(block, sr, startSample, spec.rootFreq * 2, stepDur * 1.5, 0.22, 'B');
         }
       }
 
+      // Interlocking harmonic F-minor stabs: A on even bars (F3), B on odd bars (F4) — zero harmonic clash!
       if ((isGroove || isBridge) && isDownbeat && (spec.voicing === 'A' ? bar % 2 === 0 : bar % 2 === 1)) {
         addStabVoice(
           block,
           sr,
           startSample,
-          spec.rootFreq * (spec.voicing === 'B' ? 4 : 3),
-          isBridge ? 0.45 : 0.22,
-          isBridge ? 0.18 : 0.14,
+          spec.rootFreq * (spec.voicing === 'B' ? 8 : 4),
+          isBridge ? 0.4 : 0.2,
+          isBridge ? 0.16 : 0.13,
           spec.voicing
         );
       }
@@ -479,7 +484,11 @@ function renderPhraseBlock(
 
 /**
  * Pure deterministic 40-bar PCM track synthesizer (<20ms on CPU, zero OfflineAudioContext node bloat).
- * Overlap-adds the 5 unique 4-bar phrase blocks onto exact 1.000s raw leading silence and peak-normalizes to 0.82.
+ * Overlap-adds the 5 unique 4-bar phrase blocks onto exact 1.000s raw leading silence, then RMS-balances
+ * across pairs and soft-limits peaks cleanly to 0.67 (-3.48 dBFS) so:
+ * - Paired A/B tracks share identical perceived loudness (±0.5 dB)
+ * - Equal-power Crossfader transitions never false-clip at center (0.707 * 1.34 = 0.947 < 0.966)
+ * - Reckless double-full channel fader slams (1.0 + 1.0) still realistically clip (> -0.3 dBFS)!
  */
 export function synthesizeTrackPcm(spec: DualDeckTrackSpec, sampleRate = SAMPLE_RATE): Float32Array {
   const beatDur = 60 / spec.bpm;
@@ -517,15 +526,38 @@ export function synthesizeTrackPcm(spec: DualDeckTrackSpec, sampleRate = SAMPLE_
     }
   }
 
-  // Peak normalize strictly to 0.82 (-1.72 dBFS) so single deck stays clean and unclipped double-full sums clip realistically!
-  let maxAbs = 0;
-  for (let i = 0; i < out.length; i++) {
-    const a = Math.abs(out[i]);
-    if (a > maxAbs) maxAbs = a;
+  // RMS-equalized loudness normalization over Intro+Groove (Bars 1..24) + clean peak ceiling at 0.67 (-3.48 dBFS)
+  const rmsStart = Math.round(RAW_LEADING_SILENCE_SEC * sampleRate);
+  const rmsEnd = Math.min(out.length, Math.round((RAW_LEADING_SILENCE_SEC + 24 * barDur) * sampleRate));
+  let sumSq = 0;
+  for (let i = rmsStart; i < rmsEnd; i++) {
+    sumSq += out[i] * out[i];
   }
-  if (maxAbs > 0.001) {
-    const scale = 0.82 / maxAbs;
-    for (let i = 0; i < out.length; i++) out[i] *= scale;
+  const curRms = Math.sqrt(sumSq / Math.max(1, rmsEnd - rmsStart));
+  const targetRms = 0.125; // ~ -18.06 dBFS consistent club headroom across all A/B tracks
+  const targetPeak = 0.67; // -3.48 dBFS ceiling
+
+  if (curRms > 0.001) {
+    const rmsGain = targetRms / curRms;
+    let maxAfter = 0;
+    for (let i = 0; i < out.length; i++) {
+      const scaled = out[i] * rmsGain;
+      // Gentle knee limiter above 0.58 so RMS stays balanced while peaks sit cleanly at <= 0.67
+      const abs = Math.abs(scaled);
+      let v = scaled;
+      if (abs > 0.58) {
+        const excess = abs - 0.58;
+        const limited = 0.58 + 0.09 * Math.tanh(excess / 0.18);
+        v = scaled >= 0 ? limited : -limited;
+      }
+      out[i] = v;
+      const av = Math.abs(v);
+      if (av > maxAfter) maxAfter = av;
+    }
+    if (maxAfter > targetPeak) {
+      const trim = targetPeak / maxAfter;
+      for (let i = 0; i < out.length; i++) out[i] *= trim;
+    }
   }
 
   return out;
@@ -556,7 +588,9 @@ class DualDeckEngine {
 
   private channelFaderA = 1.0;
   private channelFaderB = 0.0;
-  private crossfader = 0.0; // -1 (A) .. 0 (center, both full) .. +1 (B)
+  private crossfader = 0.0; // -1 (A) .. 0 (center) .. +1 (B)
+  private crossfaderCurve: 'thru' | 'equal_power' = 'thru';
+  private listenRouting: 'both' | 'A' | 'B' = 'both';
   private prepAuditionB = false;
   private volume = 0.78;
   private clipCount = 0;
@@ -834,8 +868,9 @@ class DualDeckEngine {
     this.demoGain = demoBus;
 
     const now = ctx.currentTime + 0.04;
-    const barDur124 = bufA.barDurationSec; // ~1.9355s
-    const totalDur = barDur124 * 4;
+    const barDurA = bufA.barDurationSec; // ~1.9355s (124 BPM)
+    const barDurB = bufB.barDurationSec; // ~1.9048s (126 BPM)
+    const totalDur = barDurA * 4;
     const matchRateB = 124 / 126; // exact 124.0 BPM on deck-pulse-126
 
     const spawn = (
@@ -866,23 +901,23 @@ class DualDeckEngine {
       spawn(bufA, now, bufA.rawFirstBeatSec, totalDur, 1.0, gA);
       // Good: Cue locked right on rawFirstBeatSec. Bad: Cue stuck 500ms early in leading silence!
       const bOffset = variant === 'good' ? bufB.rawFirstBeatSec : bufB.rawFirstBeatSec - 0.5;
-      spawn(bufB, now + barDur124, bOffset, totalDur - barDur124, matchRateB, gB);
+      spawn(bufB, now + barDurA, bOffset, totalDur - barDurA, matchRateB, gB);
     } else if (skillId === 'DJ-2.2') {
-      // Good: Matched 124 vs 124 BPM stay locked. Bad: 124 vs 129 BPM (+5 BPM) drifts into trainwreck!
+      // Good: Matched 124 vs 124 BPM stay locked at 0.0ms across all 4 bars. Bad: 124 vs 129 BPM drifts into trainwreck!
       gA.gain.setValueAtTime(0.72, now);
       gB.gain.setValueAtTime(0.72, now);
-      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
       const bRate = variant === 'good' ? matchRateB : 129 / 126;
-      spawn(bufB, now, bufB.rawFirstBeatSec + barDur124 * 2, totalDur, bRate, gB);
+      spawn(bufB, now, bufB.rawFirstBeatSec + barDurB * 2, totalDur, bRate, gB);
     } else if (skillId === 'DJ-2.3') {
-      // Good: 0ms phase offset. Bad: 85ms constant flam/horse-gallop double beat!
+      // Good: exact 0.0ms phase lock. Bad: true 85ms constant flam/horse-gallop double beat!
       gA.gain.setValueAtTime(0.72, now);
       gB.gain.setValueAtTime(0.72, now);
-      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
       const phaseLag = variant === 'good' ? 0 : 0.085;
-      spawn(bufB, now + phaseLag, bufB.rawFirstBeatSec + barDur124 * 2, totalDur - phaseLag, matchRateB, gB);
+      spawn(bufB, now + phaseLag, bufB.rawFirstBeatSec + barDurB * 2, totalDur - phaseLag, matchRateB, gB);
     } else if (skillId === 'DJ-2.4') {
-      // Good: smooth 4-bar handoff A->B keeping level steady. Bad: double full-boom then abrupt hard cut!
+      // Good: smooth 4-bar handoff A->B at exact 0.0ms phase lock. Bad: double full-boom then abrupt hard cut!
       if (variant === 'good') {
         gA.gain.setValueAtTime(0.85, now);
         gA.gain.linearRampToValueAtTime(0.01, now + totalDur);
@@ -890,28 +925,28 @@ class DualDeckEngine {
         gB.gain.linearRampToValueAtTime(0.85, now + totalDur);
       } else {
         gA.gain.setValueAtTime(0.95, now);
-        gA.gain.setValueAtTime(0.95, now + barDur124 * 2 - 0.02);
-        gA.gain.linearRampToValueAtTime(0.0, now + barDur124 * 2);
+        gA.gain.setValueAtTime(0.95, now + barDurA * 2 - 0.02);
+        gA.gain.linearRampToValueAtTime(0.0, now + barDurA * 2);
         gB.gain.setValueAtTime(0.95, now);
       }
-      spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
-      spawn(bufB, now, bufB.rawFirstBeatSec + barDur124 * 2, totalDur, matchRateB, gB);
+      spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
+      spawn(bufB, now, bufB.rawFirstBeatSec + barDurB * 2, totalDur, matchRateB, gB);
     } else {
       // DJ-2.5: Full mix good (Bar 1 solo A -> Beat 1 launch B -> smooth blend) vs bad (late + wrong speed)
       if (variant === 'good') {
         gA.gain.setValueAtTime(0.85, now);
-        gA.gain.setValueAtTime(0.85, now + barDur124);
+        gA.gain.setValueAtTime(0.85, now + barDurA);
         gA.gain.linearRampToValueAtTime(0.01, now + totalDur);
         gB.gain.setValueAtTime(0.01, now);
-        gB.gain.setValueAtTime(0.35, now + barDur124);
+        gB.gain.setValueAtTime(0.35, now + barDurA);
         gB.gain.linearRampToValueAtTime(0.85, now + totalDur);
-        spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
-        spawn(bufB, now + barDur124, bufB.rawFirstBeatSec, totalDur - barDur124, matchRateB, gB);
+        spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
+        spawn(bufB, now + barDurA, bufB.rawFirstBeatSec, totalDur - barDurA, matchRateB, gB);
       } else {
         gA.gain.setValueAtTime(0.88, now);
-        gB.gain.setValueAtTime(0.88, now + barDur124 + 0.18);
-        spawn(bufA, now, bufA.rawFirstBeatSec + barDur124 * 2, totalDur, 1.0, gA);
-        spawn(bufB, now + barDur124 + 0.18, bufB.rawFirstBeatSec, totalDur - barDur124 - 0.18, 129 / 126, gB);
+        gB.gain.setValueAtTime(0.88, now + barDurA + 0.18);
+        spawn(bufA, now, bufA.rawFirstBeatSec + barDurA * 2, totalDur, 1.0, gA);
+        spawn(bufB, now + barDurA + 0.18, bufB.rawFirstBeatSec, totalDur - barDurA - 0.18, 129 / 126, gB);
       }
     }
 
@@ -1082,15 +1117,95 @@ class DualDeckEngine {
     this.applyMixerGains();
   }
 
+  public setCrossfaderCurve(curve: 'thru' | 'equal_power'): void {
+    this.crossfaderCurve = curve;
+    this.applyMixerGains();
+  }
+
+  public setListenRouting(mode: 'both' | 'A' | 'B'): void {
+    this.listenRouting = mode;
+    this.applyMixerGains();
+  }
+
   public setPrepAuditionB(enabled: boolean): void {
     this.prepAuditionB = enabled;
     this.applyMixerGains();
   }
 
+  /**
+   * Re-aligns Deck B's beat-in-bar phase to match Deck A at 0.0ms WITHOUT modifying Deck B's tempoPct.
+   * Used in DJ-2.2 (Period Correction) so learners can cleanly verify whether their adjusted BPM
+   * still drifts apart or stays rock-solid locked (decoupling Tempo from residual Phase offset).
+   */
+  public alignPhaseToA(): void {
+    const ctx = this.ensureContext();
+    const stateA = this.decks.A;
+    const stateB = this.decks.B;
+    if (!stateA || !stateB) return;
+
+    const wasPlayingB = stateB.isPlaying;
+    const syncTime = ctx.currentTime + 0.005;
+    const playheadA = stateA.isPlaying ? this.getDeckPlayhead(stateA, syncTime) : stateA.playheadSec;
+    const playheadB = stateB.isPlaying ? this.getDeckPlayhead(stateB, syncTime) : stateB.playheadSec;
+
+    const beatsA = (playheadA - stateA.firstBeatOffsetSec) / stateA.cached.beatDurationSec;
+    const beatInBarPhase = ((beatsA % 4) + 4) % 4;
+    const rawBarB = Math.floor((playheadB - stateB.firstBeatOffsetSec) / stateB.cached.barDurationSec);
+    // Keep Deck B in the clean Intro/Groove region (Bars 0..16) so it never runs out of track during practice
+    const targetBarB = Math.max(0, Math.min(16, rawBarB < 0 ? 0 : rawBarB));
+    const targetPlayheadB = Math.max(
+      0,
+      Math.min(
+        stateB.logicalDurationSec - 1,
+        stateB.firstBeatOffsetSec + targetBarB * stateB.cached.barDurationSec + beatInBarPhase * stateB.cached.beatDurationSec
+      )
+    );
+
+    if (!wasPlayingB) {
+      stateB.playheadSec = targetPlayheadB;
+      return;
+    }
+
+    this.stopDeckSource('B');
+    const src = ctx.createBufferSource();
+    src.buffer = stateB.cached.buffer;
+    stateB.effectiveRate = this.computeRate(stateB);
+    src.playbackRate.value = stateB.effectiveRate;
+    src.connect(this.gainNodeB!);
+    src.connect(this.prepAuditionGainB!);
+
+    const offsetRaw = Math.max(
+      0,
+      Math.min(stateB.cached.buffer.duration - 0.05, stateB.trimStartSec + targetPlayheadB)
+    );
+    src.start(syncTime, offsetRaw);
+    stateB.source = src;
+    stateB.isPlaying = true;
+    stateB.playheadSec = targetPlayheadB;
+    stateB.anchorAudioTime = syncTime;
+    stateB.anchorPlayheadSec = targetPlayheadB;
+
+    src.onended = () => {
+      if (stateB.source === src) {
+        stateB.isPlaying = false;
+        stateB.source = null;
+      }
+    };
+  }
+
   private getEffectiveGains(): { gainA: number; gainB: number } {
-    // Full-center DJ crossfader curve: at center (0), both channels output 100% of their channel fader!
-    const xA = this.crossfader <= 0 ? 1 : 1 - this.crossfader;
-    const xB = this.crossfader >= 0 ? 1 : 1 + this.crossfader;
+    let xA = 1;
+    let xB = 1;
+    if (this.crossfaderCurve === 'equal_power') {
+      // Real DJ equal-power crossfader curve: -1 => (1,0), 0 => (0.707,0.707), +1 => (0,1)
+      const theta = ((this.crossfader + 1) / 2) * (Math.PI / 2);
+      xA = Math.cos(theta);
+      xB = Math.sin(theta);
+    } else {
+      // THRU / full-center curve for Channel Fader transitions: at XF=0 both channels pass 100%
+      xA = this.crossfader <= 0 ? 1 : 1 - this.crossfader;
+      xB = this.crossfader >= 0 ? 1 : 1 + this.crossfader;
+    }
     return {
       gainA: this.channelFaderA * xA,
       gainB: this.channelFaderB * xB,
@@ -1100,9 +1215,11 @@ class DualDeckEngine {
   private applyMixerGains(): void {
     if (!this.ctx || !this.gainNodeA || !this.gainNodeB || !this.prepAuditionGainB) return;
     const { gainA, gainB } = this.getEffectiveGains();
+    const outA = this.listenRouting === 'B' ? 0 : gainA;
+    const outB = this.listenRouting === 'A' ? 0 : this.prepAuditionB ? 0 : gainB;
     const now = this.ctx.currentTime;
-    this.gainNodeA.gain.setTargetAtTime(gainA, now, 0.01);
-    this.gainNodeB.gain.setTargetAtTime(this.prepAuditionB ? 0 : gainB, now, 0.01);
+    this.gainNodeA.gain.setTargetAtTime(outA, now, 0.01);
+    this.gainNodeB.gain.setTargetAtTime(outB, now, 0.01);
     this.prepAuditionGainB.gain.setTargetAtTime(this.prepAuditionB ? 0.72 : 0, now, 0.01);
   }
 

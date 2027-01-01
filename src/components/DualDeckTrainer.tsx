@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dualDeckEngine, type DeckKey, type DualDeckSnapshot } from '../audio/dualDeckEngine';
 import {
+  computeSmoothedLoudnessStats,
   evaluateBeatmatching,
   evaluateCueAndLaunch,
   evaluateFaderTransition,
@@ -56,95 +57,40 @@ const SKILL_GUIDES: Record<
 > = {
   'DJ-2.1': {
     title: 'DJ-2.1 · 单轨 Cue Point 定位与第 1 拍精准起播',
-    why: '现实 DJ 场景：新歌开头常有一段空白静音。放歌前要先用波形/旋钮把 B 轨停在「第一个底鼓起点」并按 CUE 锁住，再听 A 轨数 1-2-3-4，在下一小节「第 1 拍」准时按下播放起跑！',
+    why: '现实 DJ 场景：新歌开头常有一段空白静音。放歌前要先用波形/滑轨把 B 轨停在「第一个底鼓起点」并按 CUE 锁住，再听 A 轨数 1-2-3-4，在下一小节「第 1 拍」准时按下播放起跑！',
     goodLabel: '▶ 听正确示范（Cue 踩准底鼓 · 第 1 拍齐发）',
     badLabel: '▶ 听常见错误（Cue 留在静音区 -500ms 撞车）',
     goalShort: '达标线：Cue 误差 ≤ ±15ms · 连续 5 次第 1 拍起播至少 4 次 ≤ ±35ms',
   },
   'DJ-2.2': {
     title: 'DJ-2.2 · 双轨 Tempo 速度匹配（Period Correction）',
-    why: '现实 DJ 场景：两首歌原本 BPM 不同，直接叠放几秒就会越跑越散。用 B 轨 TEMPO 滑块（往左变慢、往右变快）把它的速度精准追齐 Deck A。',
-    goodLabel: '▶ 听正确示范（124 vs 124 同速稳咬）',
-    badLabel: '▶ 听常见错误（差 5 BPM · 迅速散成马蹄声）',
-    goalShort: '达标线：引导 ≤ 0.1 BPM · 盲测纯耳 ≤ 0.3 BPM 且 ≤ 45 秒',
+    why: '核心物理规律：速度一致（BPM 相同）≠ 拍头重合（Phase 对齐）！你在拖动 TEMPO 调速期间，两轨会残留一个固定的错位（不会自己消失）。调完 TEMPO 后点一下「↻ 对齐拍头重听（不改 BPM）」让两轨从同一拍重跑：如果 4 小节依然稳稳叠成一锤，才说明速度真正调齐了！',
+    goodLabel: '▶ 听正确示范（124 vs 124 同速齐头 · 稳咬不散）',
+    badLabel: '▶ 听常见错误（差 5 BPM · 齐头起跑 2 小节就散成马蹄声）',
+    goalShort: '达标线：引导 ≤ 0.1 BPM · 盲测纯耳 ≤ 0.3 BPM 且首次播放后 ≤ 45 秒',
   },
   'DJ-2.3': {
     title: 'DJ-2.3 · 手动相位微调与持续锁拍（Beatmatching）',
-    why: '现实 DJ 场景：速度差不多但鼓点错开了半拍，会听见“哒哒”双影。短按 NUDGE -（减速等它）或 NUDGE +（加速追上）把底鼓推重合，并稳住 16 拍不漂移。',
+    why: '现实 DJ 场景：演出中不能随便停下重播。如果两轨底鼓错开出现“哒哒”双影，先短按 NUDGE -（减速等它）或 NUDGE +（加速追上）把拍子推重合；如果对齐后 2 秒又慢慢飘走，微调 TEMPO 滑块根治漂移并稳住连续 16 拍！',
     goodLabel: '▶ 听正确示范（相位重合 · 单底鼓有力）',
     badLabel: '▶ 听常见错误（错位 85ms · 持续马蹄声双影）',
-    goalShort: '达标线：20 秒内对齐 · 连续 16 拍内锁拍率 ≥ 85% · 反向误推 ≤ 1 次',
+    goalShort: '达标线：20 秒内对齐 · 连续 16 拍锁拍率 ≥ 85%（±25ms）· 反向误推 ≤ 1 次',
   },
   'DJ-2.4': {
     title: 'DJ-2.4 · 音量推子与 Crossfader 平滑交接',
-    why: '现实 DJ 场景：两首歌对齐后，用 4–8 秒匀速「一边推起 B、一边拉下 A」（或慢推 Crossfader），让舞池音量全程稳住——绝不两轨满推炸红灯，也不突然断层。',
+    why: '现实 DJ 场景：两首歌对齐后，可选「通道推子（进一退一：推 B 同时拉 A）」或「Crossfader 交叉推子（从 -1 匀速滑到 +1）」在 4–8 秒内完成交接——全程不炸红灯削波、也不突然塌陷。',
     goodLabel: '▶ 听正确示范（进一退一 · 响度平稳丝滑）',
     badLabel: '▶ 听常见错误（双轨爆响 + 突然硬切）',
     goalShort: '达标线：0 次削波 · 平滑响度波动 ≤ ±3 dB · A 拉至 ≤5% 且 B 推至 ≥85%',
   },
   'DJ-2.5': {
     title: 'DJ-2.5 · 第一次完整双曲混音（Level 2 大考）',
-    why: '现实 DJ 场景：串起前 4 关的全部实战流程——先在备歌状态给 B 设好 Cue、耳调对速，再切入主输出踩 A 轨第 1 拍起播、锁拍 ≥16 拍并平滑交接！',
+    why: '现实 DJ 场景：串起前 4 关的全部实战流程——① 备歌阶段锁好 B 轨 Cue 并对速；② 进入实播，踩 A 轨第 1 拍发射 B 轨、推起 CH B 维持锁拍 ≥ 16 拍，再平稳拉空 CH A！',
     goodLabel: '▶ 听正确示范（完整起播 + 锁拍 + 平滑过渡）',
     badLabel: '▶ 听常见错误（错拍进场 + 未对速撞车）',
     goalShort: '达标线：BPM差 ≤ 0.3 · 第 1 拍起播 ≤ ±40ms · 锁拍 ≥ 85% · 0 削波',
   },
 };
-
-function median(values: number[]): number {
-  if (values.length === 0) return -18;
-  const s = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return s.length % 2 === 0 ? (s[mid - 1] + s[mid]) / 2 : s[mid];
-}
-
-/**
- * Smooths raw 46ms RMS frames into rolling 1.5s energy windows (linear power mean -> dB)
- * so normal kick-drum transient decay never triggers false ±3dB loudness violations.
- */
-function computeSmoothedLoudnessStats(
-  trace: Array<{ tSec: number; gainA: number; gainB: number; rmsDb: number }>
-): { maxDevDb: number; hasSpike: boolean; hasDip: boolean } {
-  const active = trace.filter((p) => p.rmsDb > -55);
-  if (active.length < 6) {
-    return { maxDevDb: 0, hasSpike: false, hasDip: false };
-  }
-
-  const windowSec = 1.5;
-  const smoothed: Array<{ rmsDb: number; gainA: number; gainB: number }> = [];
-  let start = 0;
-  for (let i = 0; i < active.length; i++) {
-    while (active[i].tSec - active[start].tSec > windowSec && start < i) {
-      start++;
-    }
-    if (active[i].tSec - active[start].tSec >= 0.9 || i === active.length - 1) {
-      let sumPow = 0;
-      for (let j = start; j <= i; j++) {
-        sumPow += 10 ** (active[j].rmsDb / 10);
-      }
-      const avgDb = 10 * Math.log10(Math.max(1e-9, sumPow / (i - start + 1)));
-      smoothed.push({ rmsDb: avgDb, gainA: active[i].gainA, gainB: active[i].gainB });
-    }
-  }
-
-  if (smoothed.length === 0) {
-    return { maxDevDb: 0, hasSpike: false, hasDip: false };
-  }
-
-  const soloA = smoothed.filter((s) => s.gainA >= 0.75 && s.gainB <= 0.08).map((s) => s.rmsDb);
-  const baseline = soloA.length >= 2 ? median(soloA.slice(0, 4)) : median(smoothed.slice(0, 4).map((s) => s.rmsDb));
-
-  let maxDevDb = 0;
-  let hasSpike = false;
-  let hasDip = false;
-  for (const s of smoothed) {
-    const diff = s.rmsDb - baseline;
-    if (Math.abs(diff) > maxDevDb) maxDevDb = Math.abs(diff);
-    if (diff > 3.0) hasSpike = true;
-    if (diff < -3.5) hasDip = true;
-  }
-  return { maxDevDb, hasSpike, hasDip };
-}
 
 function drawWaveformCanvas(
   canvas: HTMLCanvasElement | null,
@@ -164,7 +110,6 @@ function drawWaveformCanvas(
   ctx.fillStyle = '#0d1013';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle center baseline so leading silence vs kick transient is visually unmistakable
   ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
   ctx.fillRect(0, h / 2, w, 1);
 
@@ -219,11 +164,15 @@ export function DualDeckTrainer({
   const [savedTempoRounds, setSavedTempoRounds] = useState<
     Array<{ targetBpm: number; achievedBpm: number; elapsedSec: number; signFlips: number }>
   >([]);
-  // DJ-2.3 live locked beats counter
+  const [listenMode, setListenMode] = useState<'both' | 'A' | 'B'>('both');
+  // DJ-2.3 live contiguous locked beats counter
   const [lockedBeatsStreak, setLockedBeatsStreak] = useState(0);
-  // DJ-2.5 2-stage workflow
+  // DJ-2.4 fader method toggle (Channel Fader vs Equal-Power Crossfader)
+  const [faderMode, setFaderMode] = useState<'channel' | 'crossfader'>('channel');
+  // DJ-2.5 2-stage workflow + live blend beats progress
   const [mixStage, setMixStage] = useState<'prep' | 'live'>('prep');
-  const [statusTip, setStatusTip] = useState('先听上方「正确 vs 错误」3 秒示范，再点下方按钮加载双轨台！');
+  const [blendBeatsProgress, setBlendBeatsProgress] = useState(0);
+  const [statusTip, setStatusTip] = useState('先听上方「正确 vs 错误」示范，再点下方按钮加载双轨台！');
 
   const canvasARef = useRef<HTMLCanvasElement | null>(null);
   const canvasBRef = useRef<HTMLCanvasElement | null>(null);
@@ -232,6 +181,7 @@ export function DualDeckTrainer({
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const sessionStartMsRef = useRef<number>(0);
+  const timerStartedRef = useRef(false);
   const activeTrackBRef = useRef<DualDeckTrackId>('deck-pulse-126');
   const launchCooldownRef = useRef(false);
   const draggingWaveBRef = useRef(false);
@@ -260,6 +210,13 @@ export function DualDeckTrainer({
 
   // Zoomed 0–2.0s transient view for DJ-2.1 (both L3 and L0!) and DJ-2.5 prep stage
   const useZoomedB = skillId === 'DJ-2.1' || (skillId === 'DJ-2.5' && mixStage === 'prep');
+
+  const markPlayTimerStarted = () => {
+    if (!timerStartedRef.current) {
+      timerStartedRef.current = true;
+      sessionStartMsRef.current = Date.now();
+    }
+  };
 
   const stopSession = useCallback(() => {
     loadSeqRef.current += 1; // invalidate any in-flight async loadDrill
@@ -330,9 +287,15 @@ export function DualDeckTrainer({
         lastTickTimeRef.current = nowSec;
         if (skillId === 'DJ-2.3' && s.A.isPlaying && s.B.isPlaying) {
           phaseSamplesRef.current.push({ tSec: nowSec, phaseErrorMs: s.phaseErrorMs });
-          const tail = phaseSamplesRef.current.slice(-160);
-          const lockedTail = tail.filter((p) => Math.abs(p.phaseErrorMs) <= 25).length;
-          const approxBeats = Math.floor((lockedTail * 0.05 * s.A.bpmEffective) / 60);
+          // True contiguous trailing streak within ±25ms (matches scoring.ts!)
+          const buf = phaseSamplesRef.current;
+          let contiguousSec = 0;
+          if (buf.length > 0 && Math.abs(buf[buf.length - 1].phaseErrorMs) <= 25) {
+            let k = buf.length - 1;
+            while (k > 0 && Math.abs(buf[k - 1].phaseErrorMs) <= 25) k--;
+            contiguousSec = Math.max(0, buf[buf.length - 1].tSec - buf[k].tSec);
+          }
+          const approxBeats = Math.floor((contiguousSec * s.A.bpmEffective) / 60);
           setLockedBeatsStreak(Math.min(16, approxBeats));
         }
         if (skillId === 'DJ-2.4' && (s.A.isPlaying || s.B.isPlaying)) {
@@ -352,6 +315,11 @@ export function DualDeckTrainer({
           });
           if (s.effectiveGainA >= 0.2 && s.effectiveGainB >= 0.2) {
             blendSamplesRef.current.push({ tSec: nowSec, phaseErrorMs: s.phaseErrorMs });
+            const bs = blendSamplesRef.current;
+            if (bs.length >= 2) {
+              const beats = Math.floor(((bs[bs.length - 1].tSec - bs[0].tSec) * s.A.bpmEffective) / 60);
+              setBlendBeatsProgress(Math.min(16, beats));
+            }
           }
         }
       }
@@ -370,12 +338,35 @@ export function DualDeckTrainer({
     });
   };
 
+  const applyDj24FaderMode = (nextMode: 'channel' | 'crossfader') => {
+    setFaderMode(nextMode);
+    if (nextMode === 'channel') {
+      dualDeckEngine.setCrossfaderCurve('thru');
+      dualDeckEngine.setCrossfader(0.0);
+      dualDeckEngine.setChannelFader('A', 1.0);
+      dualDeckEngine.setChannelFader('B', 0.0);
+      setStatusTip('通道推子模式：播放后在 4–8 秒内匀速「推起 CH B、同步拉下 CH A」（切勿两根同时推满 100%）。');
+    } else {
+      dualDeckEngine.setCrossfaderCurve('equal_power');
+      dualDeckEngine.setChannelFader('A', 1.0);
+      dualDeckEngine.setChannelFader('B', 1.0);
+      dualDeckEngine.setCrossfader(-1.0);
+      setStatusTip('Crossfader 交叉推子模式（等功率防削波）：播放后把 CROSSFADER 从 -1.00 匀速滑到 +1.00！');
+    }
+    const fresh = dualDeckEngine.getSnapshot();
+    lastGainStepRef.current = { gainA: fresh.effectiveGainA, gainB: fresh.effectiveGainB };
+    setSnap(fresh);
+  };
+
   const loadDrill = async (targetStage: 'guided' | 'blind' = stage, roundIdx: 0 | 1 = 0, tipOverride?: string) => {
     stopSession();
     const mySeq = loadSeqRef.current;
     setLoading(true);
     setOutcome(null);
     dualDeckEngine.resetClipCounter();
+    dualDeckEngine.setListenRouting('both');
+    dualDeckEngine.setCrossfaderCurve('thru');
+    setListenMode('both');
     phaseSamplesRef.current = [];
     faderTraceRef.current = [];
     blendSamplesRef.current = [];
@@ -388,9 +379,11 @@ export function DualDeckTrainer({
     launchErrorMsRef.current = 0;
     launchBarOffsetRef.current = 0;
     launchCooldownRef.current = false;
+    timerStartedRef.current = false;
     setCueLocked(false);
     setLaunchErrors([]);
     setLockedBeatsStreak(0);
+    setBlendBeatsProgress(0);
     setMixStage('prep');
 
     const pair = DECK_PAIRS[skillId][targetStage];
@@ -399,7 +392,7 @@ export function DualDeckTrainer({
     activeTrackBRef.current = trackB;
     const useRandomTrim = skillId === 'DJ-2.1' || skillId === 'DJ-2.5';
 
-    // Choose initial tempo offset squarely in ±3..6 BPM range while staying inside ±8% slider
+    // Choose physically reachable initial tempo offsets per skill (FB-012)
     let initTempoB = 0;
     if (skillId === 'DJ-2.2') {
       if (targetStage === 'guided') {
@@ -408,46 +401,73 @@ export function DualDeckTrainer({
         initTempoB = roundIdx === 0 ? 1.0 : -6.6; // 137.4 vs 132 (+5.4) | 127.0 vs 132 (-5.0)
       }
     } else if (skillId === 'DJ-2.3') {
-      initTempoB = targetStage === 'guided' ? 0.6 : 1.3;
+      // Gently drifting inside ±3.5% Pitch Bend reach: guided +0.5 BPM, blind +1.2 BPM
+      initTempoB = targetStage === 'guided' ? -1.2 : -2.05;
     } else if (skillId === 'DJ-2.5') {
-      initTempoB = targetStage === 'guided' ? -1.4 : -0.9;
+      // Guided genuinely requires tempo matching (+2.6 BPM); blind +2.8 BPM
+      initTempoB = targetStage === 'guided' ? 0.5 : -0.9;
     }
 
     const resA = await dualDeckEngine.loadDeck('A', trackA, {
       randomLeadingTrim: false,
       initialTempoPct: 0,
-      startPlayheadSec: skillId === 'DJ-2.4' || skillId === 'DJ-2.3' ? 0.6 : 0.4,
+      startPlayheadSec: skillId === 'DJ-2.2' || skillId === 'DJ-2.3' || skillId === 'DJ-2.4' ? 0.6 : 0.4,
     });
     if (!mountedRef.current || mySeq !== loadSeqRef.current) return;
 
     const resB = await dualDeckEngine.loadDeck('B', trackB, {
       randomLeadingTrim: useRandomTrim,
       initialTempoPct: initTempoB,
-      startPlayheadSec: skillId === 'DJ-2.3' ? 0.72 : 0.0,
+      startPlayheadSec: skillId === 'DJ-2.2' ? 0.6 : skillId === 'DJ-2.3' ? 0.72 : 0.0,
     });
     if (!mountedRef.current || mySeq !== loadSeqRef.current) return;
 
-    // Align Deck A & B exactly on Bar-3 downbeat in DJ-2.4 so fader handoff starts clean
-    if (skillId === 'DJ-2.4') {
+    // Pre-match Deck B's tempo to Deck A in DJ-2.1 (not testing tempo!) so Beat-1 launch locks with 0ms drift!
+    if (skillId === 'DJ-2.1') {
+      const neededPct = ((resA.bpm - resB.bpm) / resB.bpm) * 100;
+      dualDeckEngine.setTempoPct('B', neededPct);
+      dualDeckEngine.setChannelFader('A', 0.85);
+      dualDeckEngine.setChannelFader('B', 0.85);
+      dualDeckEngine.setCrossfader(0.0);
+    } else if (skillId === 'DJ-2.2') {
+      // Align BOTH decks to Bar 3 Beat 1 (exact 0.0ms initial phase!) so speed drift is crystal clear!
+      const barDurA = (4 * 60) / resA.bpm;
+      const barDurB = (4 * 60) / resB.bpm;
+      dualDeckEngine.seekPausedPlayhead('A', resA.firstBeatOffsetSec + 2 * barDurA);
+      dualDeckEngine.seekPausedPlayhead('B', resB.firstBeatOffsetSec + 2 * barDurB);
+      dualDeckEngine.setChannelFader('A', 0.78);
+      dualDeckEngine.setChannelFader('B', 0.78);
+      dualDeckEngine.setCrossfader(0.0);
+    } else if (skillId === 'DJ-2.4') {
       const barDurA = (4 * 60) / resA.bpm;
       const barDurB = (4 * 60) / resB.bpm;
       const neededPct = ((resA.bpm - resB.bpm) / resB.bpm) * 100;
       dualDeckEngine.setTempoPct('B', neededPct);
       dualDeckEngine.seekPausedPlayhead('A', resA.firstBeatOffsetSec + 2 * barDurA);
       dualDeckEngine.seekPausedPlayhead('B', resB.firstBeatOffsetSec + 2 * barDurB);
-      dualDeckEngine.setChannelFader('A', 1.0);
-      dualDeckEngine.setChannelFader('B', 0.0);
-      dualDeckEngine.setCrossfader(0.0);
-    } else if (skillId === 'DJ-2.1') {
-      dualDeckEngine.setChannelFader('A', 0.85);
-      dualDeckEngine.setChannelFader('B', 0.85);
-      dualDeckEngine.setCrossfader(0.0);
+      if (faderMode === 'crossfader') {
+        dualDeckEngine.setCrossfaderCurve('equal_power');
+        dualDeckEngine.setChannelFader('A', 1.0);
+        dualDeckEngine.setChannelFader('B', 1.0);
+        dualDeckEngine.setCrossfader(-1.0);
+      } else {
+        dualDeckEngine.setCrossfaderCurve('thru');
+        dualDeckEngine.setChannelFader('A', 1.0);
+        dualDeckEngine.setChannelFader('B', 0.0);
+        dualDeckEngine.setCrossfader(0.0);
+      }
     } else if (skillId === 'DJ-2.5') {
+      dualDeckEngine.setCrossfaderCurve('thru');
       dualDeckEngine.setChannelFader('A', 1.0);
       dualDeckEngine.setChannelFader('B', 0.0);
       dualDeckEngine.setCrossfader(0.0);
       dualDeckEngine.setPrepAuditionB(true);
     } else {
+      // DJ-2.3: both start at Bar 3 (A at exact Beat 1, B +110ms ahead) so Nudge - immediately tightens it!
+      const barDurA = (4 * 60) / resA.bpm;
+      const barDurB = (4 * 60) / resB.bpm;
+      dualDeckEngine.seekPausedPlayhead('A', resA.firstBeatOffsetSec + 2 * barDurA);
+      dualDeckEngine.seekPausedPlayhead('B', resB.firstBeatOffsetSec + 2 * barDurB + 0.11);
       dualDeckEngine.setChannelFader('A', 0.78);
       dualDeckEngine.setChannelFader('B', 0.78);
       dualDeckEngine.setCrossfader(0.0);
@@ -469,13 +489,17 @@ export function DualDeckTrainer({
     } else if (skillId === 'DJ-2.1') {
       setStatusTip('步骤 1：直接点击或拖动 B 轨放大波形（或拖动定位条），把白线停在首个底鼓波峰左边缘，再按「CUE」锁定！');
     } else if (skillId === 'DJ-2.2') {
-      setStatusTip('步骤 1：点「同时播放 A & B」，再拖 B 轨 TEMPO 滑块（往左拉慢、往右拉快）把速度追齐 A 轨。');
+      setStatusTip('步骤 1：点「同时播放 A & B」（开局齐头起跑），调 B 轨 TEMPO 后点「↻ 对齐拍头重听（不改 BPM）」验证是否仍会跑散！');
     } else if (skillId === 'DJ-2.3') {
-      setStatusTip('步骤 1：点「同时播放 A & B」，轻按 NUDGE - / + 把错拍推重合，稳住连续 16 拍后点提交！');
+      setStatusTip('步骤 1：点「同时播放 A & B」，先短按 NUDGE - / + 把双影推重合，若 2 秒后又飘走就微调 TEMPO，稳住 16 拍提交！');
     } else if (skillId === 'DJ-2.4') {
-      setStatusTip('步骤 1：点「同步启动 A & B」，用 4–8 秒匀速「推起 CH B、同时拉下 CH A」，保持不削波后提交。');
+      setStatusTip(
+        faderMode === 'crossfader'
+          ? 'Crossfader 模式（等功率）：点「同步启动 A & B」后，用 4–8 秒把 CROSSFADER 从 -1.00 匀速滑到 +1.00！'
+          : '通道推子模式：点「同步启动 A & B」后，用 4–8 秒匀速「推起 CH B、同时拉下 CH A」（防削波、防塌陷）。'
+      );
     } else {
-      setStatusTip('① 备歌阶段（仅你听到 B）：先拖动 B 波形锁好 Cue 并调速度追齐 A，然后点「进入 Master Live」。');
+      setStatusTip('① 备歌阶段（仅你听到 B）：先拖 B 波形锁定 Cue 并调 TEMPO 追齐 A，然后点「进入 Master Live」。');
     }
   };
 
@@ -547,10 +571,24 @@ export function DualDeckTrainer({
       dualDeckEngine.pauseDeck('A');
       dualDeckEngine.pauseDeck('B');
     } else {
+      markPlayTimerStarted();
       if (!s.A.isPlaying) dualDeckEngine.playDeck('A');
       if (!s.B.isPlaying) dualDeckEngine.playDeck('B');
     }
     setSnap(dualDeckEngine.getSnapshot());
+  };
+
+  const handleResyncPhase = () => {
+    dualDeckEngine.stopDemo();
+    setDemoPlaying(null);
+    dualDeckEngine.alignPhaseToA();
+    setSnap(dualDeckEngine.getSnapshot());
+    setStatusTip('已把 B 轨拍头重新对齐 A 轨（BPM 保持不变）！认真听 4 小节：如果稳稳叠成一锤不散，就说明速度已对齐！');
+  };
+
+  const handleListenMode = (mode: 'both' | 'A' | 'B') => {
+    setListenMode(mode);
+    dualDeckEngine.setListenRouting(mode);
   };
 
   const handleLaunchPlayB = (eventTimeStamp?: number) => {
@@ -564,6 +602,7 @@ export function DualDeckTrainer({
         return;
       }
       if (!s.A.isPlaying) {
+        markPlayTimerStarted();
         dualDeckEngine.playDeck('A');
         rawEventsRef.current.push({ tAudio: s.audioTime, type: 'play', meta: 'A' });
         setStatusTip('Deck A 已开始播放！跟稳节奏数 1-2-3-4，在每小节「第 1 拍」按空格键（或下方绿色大按钮）发射 B 轨！');
@@ -635,16 +674,20 @@ export function DualDeckTrainer({
       const nearestBar = Math.round(barsSinceStart);
       const nearestDownbeatInBar = nearestBar * barDur;
       const actualRel = playheadAAtEvent - s.A.firstBeatOffsetSec;
-      launchErrorMsRef.current = (actualRel - nearestDownbeatInBar) * 1000 - calibratedOffsetMs;
+      const buttonErrMs = (actualRel - nearestDownbeatInBar) * 1000 - calibratedOffsetMs;
+      // Include Cue positioning offset so an unaligned Cue routes accurately back to DJ-2.1 (FB-012)
+      const cueErrMs = (s.B.cuePointSec - s.B.firstBeatOffsetSec) * 1000;
+      launchErrorMsRef.current = buttonErrMs - cueErrMs;
       const mod4 = ((nearestBar % 4) + 4) % 4;
       launchBarOffsetRef.current = mod4 === 0 ? 0 : Math.min(mod4, 4 - mod4);
       launchRecordedRef.current = true;
-      setStatusTip('已踩下 B 轨起播！现在维持锁拍至少 16 拍并平滑完成 A → B 推子交接。');
+      setStatusTip('已踩下 B 轨起播！立刻把 CH B 慢慢推起至可听（当前默认为 0%），双轨稳锁叠加 ≥16 拍后再拉空 CH A！');
     }
 
     if (s.B.isPlaying) {
       dualDeckEngine.pauseDeck('B');
     } else {
+      markPlayTimerStarted();
       dualDeckEngine.playDeck('B');
       rawEventsRef.current.push({ tAudio, type: 'play', meta: 'B' });
     }
@@ -728,7 +771,9 @@ export function DualDeckTrainer({
   const handleSubmitSkill = () => {
     const s = dualDeckEngine.getSnapshot();
     if (skillId === 'DJ-2.2') {
-      const elapsedSec = Math.round((Date.now() - sessionStartMsRef.current) / 1000);
+      const elapsedSec = timerStartedRef.current
+        ? Math.round((Date.now() - sessionStartMsRef.current) / 1000)
+        : 1;
       const roundData = {
         targetBpm: s.A.bpmEffective,
         achievedBpm: s.B.bpmEffective,
@@ -738,7 +783,7 @@ export function DualDeckTrainer({
       if (isBlind && tempoRound === 0) {
         setSavedTempoRounds([roundData]);
         setTempoRound(1);
-        void loadDrill('blind', 1, '第 1 轮已记录！第 2 轮已切换为反方向初始速度（B 轨偏慢），继续纯耳对速。');
+        void loadDrill('blind', 1, '第 1 轮已记录！第 2 轮已切换为反方向初始速度（B 轨偏慢），点「同时播放 A & B」继续纯耳对速。');
         return;
       }
       stopSession();
@@ -809,7 +854,8 @@ export function DualDeckTrainer({
 
   const renderDeckTitle = (deck: DeckKey) => (deck === 'A' ? 'DECK A（正在播的参考曲）' : 'DECK B（待混入的新歌）');
   const peakPct = snap ? Math.max(0, Math.min(100, ((snap.peakDb + 36) / 36) * 100)) : 0;
-  const hideTimingCues = isBlind && (skillId === 'DJ-2.1' || skillId === 'DJ-2.2' || skillId === 'DJ-2.5');
+  // Strictly hide BPM & Bar readouts across ALL Level 2 skills in L0 blind exam (FB-012)
+  const hideTimingCues = isBlind;
 
   // Live L3 Cue distance helper (hidden in L0 blind!)
   const livePlayheadDiffMs = snap
@@ -818,7 +864,7 @@ export function DualDeckTrainer({
   const liveCueDiffMs = snap
     ? Math.round((snap.B.cuePointSec - snap.B.firstBeatOffsetSec) * 1000)
     : 0;
-  const bpmDiff = snap ? Math.round((snap.B.bpmEffective - snap.A.bpmEffective) * 10) / 10 : 0;
+  const bpmDiff = snap ? Math.round((snap.B.bpmEffective - snap.A.bpmEffective) * 100) / 100 : 0;
 
   // Determine active step index for DJ-2.1 visual guide rail
   const dj21Step: 1 | 2 | 3 = !cueLocked ? 1 : !snap?.A.isPlaying ? 2 : 3;
@@ -917,7 +963,7 @@ export function DualDeckTrainer({
         </div>
       ) : (
         <div className="tier2-console">
-          {/* Live Step-by-Step Interactive Guide Bar */}
+          {/* Live Step-by-Step Interactive Guide Bar for DJ-2.1 */}
           {skillId === 'DJ-2.1' && (
             <div className="l2-step-rail" role="status" aria-label="DJ-2.1 操作步骤">
               <div className={`l2-step-pill ${dj21Step === 1 ? 'active' : 'done'}`}>
@@ -952,7 +998,7 @@ export function DualDeckTrainer({
                       {hideTimingCues
                         ? '盲测 · 数值已隐藏'
                         : ds
-                          ? `Bar ${ds.barNumber}.${ds.beatInBar} · ${ds.bpmEffective.toFixed(1)} BPM`
+                          ? `Bar ${ds.barNumber}.${ds.beatInBar} · ${ds.bpmEffective.toFixed(2)} BPM`
                           : 'Bar 1.1'}
                     </span>
                   </div>
@@ -1052,20 +1098,16 @@ export function DualDeckTrainer({
                     <button
                       id={isDeckB ? 'btn-deck-b-play' : 'btn-deck-a-play'}
                       type="button"
-                      className={`btn ${
-                        ds?.isPlaying
-                          ? 'btn-emerald'
-                          : !isDeckB && skillId === 'DJ-2.1' && dj21Step === 2
-                            ? 'btn-primary'
-                            : 'btn-primary'
-                      }`}
+                      className={`btn ${ds?.isPlaying ? 'btn-emerald' : 'btn-primary'}`}
                       onClick={() => {
                         if (isDeckB) handleLaunchPlayB();
                         else if (ds?.isPlaying) dualDeckEngine.pauseDeck('A');
                         else {
                           dualDeckEngine.stopDemo();
                           setDemoPlaying(null);
+                          markPlayTimerStarted();
                           dualDeckEngine.playDeck('A');
+                          rawEventsRef.current.push({ tAudio: dualDeckEngine.getAudioTime(), type: 'play', meta: 'A' });
                           if (skillId === 'DJ-2.1' && cueLocked) {
                             setStatusTip('Deck A 已开始播放！跟稳节奏数 1-2-3-4，在每小节「第 1 拍」按空格键发射 B 轨！');
                           }
@@ -1127,13 +1169,13 @@ export function DualDeckTrainer({
                   {isDeckB && (skillId === 'DJ-2.2' || skillId === 'DJ-2.3' || skillId === 'DJ-2.5') && (
                     <div className="tempo-strip">
                       <label className="mono" style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                        TEMPO {ds ? `${ds.tempoPct >= 0 ? '+' : ''}${ds.tempoPct.toFixed(1)}%` : '0.0%'}（← 往左变慢 · 往右变快 →）
+                        TEMPO {ds ? `${ds.tempoPct >= 0 ? '+' : ''}${ds.tempoPct.toFixed(2)}%` : '0.00%'}（← 往左变慢 · 往右变快 →）
                         <input
                           id="slider-deckb-tempo"
                           type="range"
                           min={-8}
                           max={8}
-                          step={0.1}
+                          step={skillId === 'DJ-2.2' ? 0.05 : 0.1}
                           value={ds?.tempoPct ?? 0}
                           onChange={(e) => handleTempoChange(Number(e.target.value))}
                         />
@@ -1179,6 +1221,7 @@ export function DualDeckTrainer({
                     onClick={() => {
                       dualDeckEngine.stopDemo();
                       setDemoPlaying(null);
+                      markPlayTimerStarted();
                       dualDeckEngine.playDeck('A');
                       rawEventsRef.current.push({ tAudio: dualDeckEngine.getAudioTime(), type: 'play', meta: 'A' });
                       setStatusTip('Deck A 已开始播放！跟稳节奏数 1-2-3-4，在每小节「第 1 拍」按空格键发射 B 轨！');
@@ -1227,40 +1270,111 @@ export function DualDeckTrainer({
             </div>
           )}
 
-          {/* DJ-2.2 Live Guided Tempo Comparison Helper (strictly hidden in L0 blind!) */}
+          {/* DJ-2.2 Decoupled Tempo Verification Controls: Phase Re-Sync (Zero BPM Change) + A/B Solo */}
           {skillId === 'DJ-2.2' && snap && (
-            <div className={`notice-strip ${!isBlind && Math.abs(bpmDiff) <= 0.1 ? 'emerald' : ''}`}>
-              <span className="mono">
-                {!isBlind ? (
-                  <>
-                    Deck A 目标 <strong>{snap.A.bpmEffective.toFixed(1)} BPM</strong> ｜ Deck B 当前{' '}
-                    <strong>{snap.B.bpmEffective.toFixed(1)} BPM</strong> ｜{' '}
-                    {Math.abs(bpmDiff) <= 0.1
-                      ? '✓ 已对齐（≤ 0.1 BPM）！现在点下方「提交评分」'
-                      : bpmDiff > 0
-                        ? `B 轨偏快 +${bpmDiff.toFixed(1)} BPM → 往左拉慢 TEMPO`
-                        : `B 轨偏慢 ${bpmDiff.toFixed(1)} BPM → 往右拉快 TEMPO`}
-                  </>
-                ) : (
-                  'L0 盲测模式：BPM 已隐藏。先点「同时播放 A & B」，用“大胆推快/拉慢听马蹄声变紧还是变散 → 折半回调”的二分法纯耳调齐！'
-                )}
-              </span>
+            <div className="stage-box">
+              <div className="row-actions" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <button
+                  id="btn-dj22-resync-phase"
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleResyncPhase}
+                >
+                  ↻ 对齐拍头重听（不改 BPM · 验漂移）
+                </button>
+                <div className="segmented-switch" role="group" aria-label="听音通道切换">
+                  <button
+                    id="btn-dj22-listen-both"
+                    type="button"
+                    className={`segmented-btn ${listenMode === 'both' ? 'active' : ''}`}
+                    onClick={() => handleListenMode('both')}
+                  >
+                    合听 A+B
+                  </button>
+                  <button
+                    id="btn-dj22-listen-a"
+                    type="button"
+                    className={`segmented-btn ${listenMode === 'A' ? 'active' : ''}`}
+                    onClick={() => handleListenMode('A')}
+                  >
+                    仅听 A
+                  </button>
+                  <button
+                    id="btn-dj22-listen-b"
+                    type="button"
+                    className={`segmented-btn ${listenMode === 'B' ? 'active' : ''}`}
+                    onClick={() => handleListenMode('B')}
+                  >
+                    仅听 B
+                  </button>
+                </div>
+              </div>
+
+              <div className={`notice-strip ${!isBlind && Math.abs(bpmDiff) <= 0.1 ? 'emerald' : ''}`}>
+                <span className="mono">
+                  {!isBlind ? (
+                    <>
+                      Deck A 目标 <strong>{snap.A.bpmEffective.toFixed(2)} BPM</strong> ｜ Deck B 当前{' '}
+                      <strong>{snap.B.bpmEffective.toFixed(2)} BPM</strong> ｜{' '}
+                      {Math.abs(bpmDiff) <= 0.1
+                        ? '✓ 速度已对齐（≤ 0.1 BPM）！点一下「↻ 对齐拍头重听」感受稳咬，再点下方提交！'
+                        : bpmDiff > 0
+                          ? `B 轨偏快 +${bpmDiff.toFixed(2)} BPM → 往左拉慢 TEMPO`
+                          : `B 轨偏慢 ${bpmDiff.toFixed(2)} BPM → 往右拉快 TEMPO`}
+                    </>
+                  ) : (
+                    'L0 盲测模式：BPM 已隐藏（首次播放后开始 45 秒计时）。每次调完 TEMPO 点「↻ 对齐拍头重听」——如果 4 小节依然咬成一锤不散，即已调齐！'
+                  )}
+                </span>
+              </div>
             </div>
           )}
 
-          {/* DJ-2.3 / DJ-2.5 Live L3 Phase Meter & 16-Beat Lock Tracker */}
+          {/* DJ-2.3 / DJ-2.5 Live L3 Phase Meter & True Contiguous 16-Beat Lock Tracker */}
           {(skillId === 'DJ-2.3' || skillId === 'DJ-2.5') && !isBlind && snap && (
             <div className={`notice-strip ${Math.abs(snap.phaseErrorMs) <= 25 ? 'emerald' : ''}`}>
               <span className="mono">
                 引导相位尺 (L3)：{snap.phaseErrorMs > 0 ? '+' : ''}
                 {snap.phaseErrorMs} ms（
                 {Math.abs(snap.phaseErrorMs) <= 25
-                  ? '✓ 已锁拍！'
+                  ? '✓ 已锁拍！若 2 秒后又飘走请微调 TEMPO'
                   : snap.phaseErrorMs > 0
                     ? 'B 轨偏早 → 短按 NUDGE - ['
                     : 'B 轨偏晚 → 短按 NUDGE + ]'}
-                ）{skillId === 'DJ-2.3' ? ` ｜ 累计锁拍进度：${lockedBeatsStreak}/16 拍` : ''}
+                ）
+                {skillId === 'DJ-2.3'
+                  ? ` ｜ 当前连续稳锁：${lockedBeatsStreak}/16 拍`
+                  : mixStage === 'live'
+                    ? ` ｜ 双轨叠加进度：${blendBeatsProgress}/16 拍`
+                    : ''}
               </span>
+            </div>
+          )}
+
+          {/* DJ-2.4 Explicit Channel Fader vs Equal-Power Crossfader Mode Switch */}
+          {skillId === 'DJ-2.4' && (
+            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                选择交接方式（真实混音台两种标准曲线）：
+              </span>
+              <div className="segmented-switch" role="group" aria-label="交接推子模式">
+                <button
+                  id="btn-dj24-mode-channel"
+                  type="button"
+                  className={`segmented-btn ${faderMode === 'channel' ? 'active' : ''}`}
+                  onClick={() => applyDj24FaderMode('channel')}
+                >
+                  通道推子 (CH A/B 进一退一)
+                </button>
+                <button
+                  id="btn-dj24-mode-xf"
+                  type="button"
+                  className={`segmented-btn ${faderMode === 'crossfader' ? 'active' : ''}`}
+                  onClick={() => applyDj24FaderMode('crossfader')}
+                >
+                  Crossfader 交叉推子 (等功率)
+                </button>
+              </div>
             </div>
           )}
 
@@ -1273,6 +1387,7 @@ export function DualDeckTrainer({
                   min={0}
                   max={1}
                   step={0.02}
+                  disabled={skillId === 'DJ-2.4' && faderMode === 'crossfader'}
                   value={snap.channelFaderA}
                   onChange={(e) => {
                     dualDeckEngine.setChannelFader('A', Number(e.target.value));
@@ -1282,12 +1397,17 @@ export function DualDeckTrainer({
               </label>
 
               <label className="mono fader-box">
-                <span>CROSSFADER · {snap.crossfader.toFixed(2)}</span>
+                <span>
+                  CROSSFADER · {snap.crossfader.toFixed(2)}
+                  {skillId === 'DJ-2.4' && faderMode === 'channel' ? ' (THRU锁定)' : ''}
+                </span>
                 <input
+                  id="slider-crossfader"
                   type="range"
                   min={-1}
                   max={1}
                   step={0.02}
+                  disabled={skillId === 'DJ-2.4' && faderMode === 'channel'}
                   value={snap.crossfader}
                   onChange={(e) => {
                     dualDeckEngine.setCrossfader(Number(e.target.value));
@@ -1303,6 +1423,7 @@ export function DualDeckTrainer({
                   min={0}
                   max={1}
                   step={0.02}
+                  disabled={skillId === 'DJ-2.4' && faderMode === 'crossfader'}
                   value={snap.channelFaderB}
                   onChange={(e) => {
                     dualDeckEngine.setChannelFader('B', Number(e.target.value));
@@ -1346,15 +1467,24 @@ export function DualDeckTrainer({
 
             {skillId === 'DJ-2.5' && mixStage === 'prep' && (
               <button
+                id="btn-dj25-enter-live"
                 type="button"
                 className="btn btn-primary"
                 onClick={() => {
+                  if (!cueLocked) {
+                    setStatusTip('⚠ 还没给 B 轨锁定 Cue！请先拖动 B 波形到首个底鼓波峰左边缘并点「CUE」锁定，再进入 Master Live。');
+                    return;
+                  }
+                  dualDeckEngine.stopDemo();
+                  setDemoPlaying(null);
                   dualDeckEngine.pauseDeck('B');
                   dualDeckEngine.seekPausedPlayhead('B', dualDeckEngine.getSnapshot().B.cuePointSec);
                   dualDeckEngine.setPrepAuditionB(false);
                   dualDeckEngine.playDeck('A');
+                  sessionStartMsRef.current = Date.now();
+                  timerStartedRef.current = true;
                   setMixStage('live');
-                  setStatusTip('② Master Live：已切出备歌耳机！听 Deck A 每 4/8 小节第 1 拍起播 B 轨，叠加 ≥16 拍后推子交接到 B。');
+                  setStatusTip('② Master Live：已切出备歌耳机！踩 Deck A 每 4/8 小节第 1 拍按空格发射 B 轨，然后立刻推起 CH B 叠加 ≥16 拍并拉空 CH A！');
                 }}
               >
                 完成备歌，进入 Master Live 实播混音 →
